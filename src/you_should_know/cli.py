@@ -695,7 +695,7 @@ def parser() -> argparse.ArgumentParser:
         ("dismiss", "Dismiss a note"),
     ):
         command = commands.add_parser(name, help=help_text)
-        command.add_argument("id", help="Exact note ID from a Heads up warning or notes")
+        command.add_argument("id", help="Exact note ID from a You Should Know alert or notes")
     status = commands.add_parser("status", help="Show settings and recent check outcomes")
     status.add_argument("--cwd", metavar="PATH", help="Limit to this recorded working directory")
     status.add_argument(

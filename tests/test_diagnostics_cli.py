@@ -191,6 +191,23 @@ def test_status_scopes_history_before_limiting_and_keeps_skips_in_totals(state, 
     assert report["total_checks"] == 3
 
 
+@pytest.mark.parametrize("limit", ["1", "20", "50"])
+def test_status_session_list_ignores_history_limit(state, capsys, limit):
+    now = time.time()
+    for index in range(25):
+        state.observe(f"s{index}", False)
+        state.begin(f"s{index}", now + index)
+    assert cli.main(["status", "--limit", limit]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [row["session_id"] for row in report["sessions"]] == [f"s{i}" for i in range(24, 4, -1)]
+
+
+def test_show_help_names_current_alert(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["show", "--help"])
+    assert "You Should Know alert" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("limit", ["0", "-1", "abc", "1.5"])
 def test_invalid_history_limit_fails_before_creating_state(tmp_path, monkeypatch, capsys, limit):
     directory = tmp_path / "absent"
