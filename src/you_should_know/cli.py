@@ -15,6 +15,7 @@ from . import backend
 from .assessment import (
     AssessmentError,
     Finding,
+    MissingEvidenceQuote,
     evidence_diagnostics,
     parse_confirmation,
     parse_finding,
@@ -36,6 +37,14 @@ from .transcript import (
 
 SCHEMA = Path(__file__).resolve().parents[2] / "resources" / "finding.schema.json"
 CONFIRMATION_SCHEMA = SCHEMA.with_name("confirmation.schema.json")
+
+
+def _assessment_diagnostics(response: object, transcript: str, reason: str) -> dict[str, Any]:
+    diagnostics = {"rejected_response": rejected_response_diagnostics(response)}
+    rejected = evidence_diagnostics(response, transcript, reason)
+    if rejected is not None:
+        diagnostics["evidence_rejection"] = rejected
+    return diagnostics
 
 
 def eligible(session: Session, config: Config, event: str, now: float, force: bool) -> bool:
@@ -77,6 +86,8 @@ def check(
     attempt_id: int | None = None
     phase = "review"
     diagnostics: dict[str, Any] = {}
+    response: object = None
+    evidence_transcript = ""
     transcript_available: bool | None = None
     full_read = False
     unknown_types: dict[str, int] = {}
@@ -206,6 +217,27 @@ def check(
         reason = "reviewer rate limit backoff"
         return hold(candidate, reason) if candidate else outcome("skipped", reason)
 
+    def request_review(prompt: str, schema: Path, remaining: float) -> backend.ReviewResponse:
+        nonlocal model_called, response, usage
+        model_called = True
+        usage = {}
+        result = backend.review(prompt, schema, model=selected_model, timeout=remaining)
+        response = result
+        usage = getattr(result, "usage", {})
+        return result
+
+    def review_finding(
+        prompt: str, remaining: float, suppressed: list[dict]
+    ) -> tuple[Finding | None, backend.ReviewResponse]:
+        result = request_review(prompt, SCHEMA, remaining)
+        finding = parse_finding(
+            result,
+            evidence_transcript,
+            suppressed=suppressed,
+            diagnostics=diagnostics,
+        )
+        return finding, result
+
     if not config.enabled or state.muted(session_id, session.cwd):
         return outcome("skipped", "disabled or muted")
     if event == "Stop" and not force and not config.final_check:
@@ -239,8 +271,6 @@ def check(
                 )
             return outcome("skipped", "cadence or cooldown")
         confirming = False
-        response: object = None
-        evidence_transcript = ""
         try:
             transcript, offset, checkpoint = read()
             digest = hashlib.sha256(transcript.encode()).hexdigest()
@@ -264,10 +294,11 @@ def check(
             if not candidate:
                 if not budget():
                     return outcome("skipped", "budget exhausted")
+                previous, known_topics = state.previous(), state.known_topics()
                 prompt, evidence_transcript = prepare_prompt(
                     transcript,
-                    state.previous(),
-                    state.known_topics(),
+                    previous,
+                    known_topics,
                     review_instructions=config.review_instructions,
                 )
                 remaining = deadline - time.monotonic()
@@ -276,19 +307,66 @@ def check(
                 deferred = backoff(None)
                 if deferred:
                     return deferred
-                attempt_id = state.begin(session_id, time.time())
-                model_called = True
-                response = backend.review(
-                    prompt,
-                    SCHEMA,
-                    model=selected_model,
-                    timeout=remaining,
-                )
-                usage = getattr(response, "usage", {})
                 suppressed: list[dict] = []
-                finding = parse_finding(
-                    response, evidence_transcript, suppressed=suppressed, diagnostics=diagnostics
-                )
+                attempt_id = state.begin(session_id, time.time())
+                try:
+                    finding, review_response = review_finding(prompt, remaining, suppressed)
+                except MissingEvidenceQuote as error:
+                    minimum = min(10, config.timeout_seconds / 2)
+                    if deadline - time.monotonic() < minimum:
+                        raise
+                    retry_prompt, retry_transcript = prepare_prompt(
+                        transcript,
+                        previous,
+                        known_topics,
+                        review_instructions=config.review_instructions,
+                        retry_evidence=True,
+                    )
+                    retry_at = time.time()
+                    if not force and (
+                        not state.budget_available(session_id, config, retry_at)
+                        or state.reviewer_retry_at(selected_model) > retry_at
+                    ):
+                        raise
+                    if deadline - time.monotonic() < minimum:
+                        raise
+                    retry_attempt = state.begin(session_id, retry_at, consume_events=False)
+                    backed_off = not force and state.reviewer_retry_at(selected_model) > time.time()
+                    retry_started = time.monotonic()
+                    remaining = deadline - retry_started
+                    if backed_off or remaining < minimum:
+                        state.cancel_attempt(session_id, retry_attempt)
+                        raise
+                    attempt_id = retry_attempt
+                    rejected_response, rejected_transcript, rejected_usage = (
+                        response,
+                        evidence_transcript,
+                        usage,
+                    )
+                    first_latency = retry_started - started
+                    started, evidence_transcript = retry_started, retry_transcript
+                    try:
+                        finding, review_response = review_finding(
+                            retry_prompt, remaining, suppressed
+                        )
+                    finally:
+                        reason = str(error)
+                        state.record_check(
+                            session_id,
+                            event,
+                            "retrying",
+                            retry_at,
+                            first_latency,
+                            rejected_usage,
+                            reason,
+                            phase,
+                            model_called=True,
+                            model=selected_model,
+                            model_source=model_source,
+                            diagnostics=_assessment_diagnostics(
+                                rejected_response, rejected_transcript, reason
+                            ),
+                        )
                 state.finish(session_id, time.time(), digest)
                 suppressed_id = None
                 for item in suppressed:
@@ -320,7 +398,7 @@ def check(
                     offset,
                     status="suppressed" if duplicate else "pending",
                     reason="topic already recorded" if duplicate else "awaiting confirmation",
-                    assistant_claim=response["finding"]["assistant_claim"],
+                    assistant_claim=review_response["finding"]["assistant_claim"],
                     checkpoint=checkpoint,
                 )
                 if duplicate:
@@ -359,17 +437,9 @@ def check(
             if deferred:
                 return deferred
             attempt_id = state.begin(session_id, time.time())
-            model_called = True
             confirming = True
-            response = backend.review(
-                prompt,
-                CONFIRMATION_SCHEMA,
-                model=selected_model,
-                timeout=remaining,
-            )
-            usage = getattr(response, "usage", {})
             confirmed, reason = parse_confirmation(
-                response,
+                request_review(prompt, CONFIRMATION_SCHEMA, remaining),
                 evidence_transcript,
                 assistant_claim=candidate["assistant_claim"],
             )
@@ -420,10 +490,7 @@ def check(
                         backend_diagnostics.get("retry_after_seconds", 300),
                     )
             if isinstance(error, AssessmentError):
-                diagnostics["rejected_response"] = rejected_response_diagnostics(response)
-                rejected = evidence_diagnostics(response, evidence_transcript, detail)
-                if rejected is not None:
-                    diagnostics["evidence_rejection"] = rejected
+                diagnostics.update(_assessment_diagnostics(response, evidence_transcript, detail))
             if candidate and confirming and not transient:
                 state.resolve_candidate(
                     candidate["id"], "withdrawn", f"Confirmation failed: {detail}", time.time()

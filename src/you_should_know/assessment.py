@@ -11,6 +11,10 @@ class AssessmentError(ValueError):
     pass
 
 
+class MissingEvidenceQuote(AssessmentError):
+    pass
+
+
 @dataclass(frozen=True)
 class Finding:
     topic: str
@@ -61,7 +65,9 @@ def _quotes(value: object, transcript: str) -> tuple[list[str], list[tuple[str, 
     blocks: list[tuple[str, str]] = []
     for quote in quotes:
         if quote not in transcript:
-            raise AssessmentError("Reviewer evidence does not occur in the supplied conversation")
+            raise MissingEvidenceQuote(
+                "Reviewer evidence does not occur in the supplied conversation"
+            )
         if not blocks:
             blocks = _evidence_blocks(transcript)
         if not any(quote in body for _, body in blocks):
@@ -348,6 +354,7 @@ def prepare_prompt(
     known_topics: Iterable[str] = (),
     *,
     review_instructions: str = "",
+    retry_evidence: bool = False,
 ) -> tuple[str, str]:
     if not isinstance(review_instructions, str) or len(review_instructions) > 8000:
         raise ValueError("review_instructions must be a string of at most 8000 characters")
@@ -394,6 +401,13 @@ assistant_claim: required boolean, true when the concern alleges the assistant's
 claim is false or contradicted. This requires evidence quotes from both sides.
 """
     )
+    if retry_evidence:
+        instructions += (
+            "\nThe previous review cited text absent from the supplied conversation. "
+            "Review this excerpt again and copy short, verbatim quotes that support the finding. "
+            "Prefer fragments without escaped characters when they still establish the concern. "
+            "If the excerpt does not support a finding, return no_finding.\n"
+        )
     notes = []
     for note in previous:
         if isinstance(note, Finding):

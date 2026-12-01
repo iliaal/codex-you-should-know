@@ -306,12 +306,14 @@ class State:
                     "DELETE FROM transcript_retries WHERE session_id = ?", (session_id,)
                 )
 
-    def begin(self, session_id: str, now: float) -> int:
+    def begin(self, session_id: str, now: float, *, consume_events: bool = True) -> int:
         with self.connection:
             self.connection.execute(
-                "UPDATE sessions SET checked_events = events, attempts = attempts + 1, "
+                "UPDATE sessions SET "
+                "checked_events = CASE WHEN ? THEN events ELSE checked_events END, "
+                "attempts = attempts + 1, "
                 "last_attempt = ?, touched_at = ? WHERE session_id = ?",
-                (now, now, session_id),
+                (consume_events, now, now, session_id),
             )
             cursor = self.connection.execute(
                 "INSERT INTO attempts(session_id, created_at) VALUES (?, ?)", (session_id, now)
