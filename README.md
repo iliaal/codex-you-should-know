@@ -296,7 +296,7 @@ Integer settings accept these inclusive ranges:
 | `retention_days` | 1 to 3650 |
 | `reply_timeout_seconds` | 1 to 86400 |
 
-`enabled`, `final_check` and `debug` take `true` or `false`, not `1` or `0`. An out-of-range value, a wrong type or an unknown key makes the whole file invalid: hooks skip reviews and show the error once per session until the file changes, and `status`, `notes`, `show`, `know`, `dismiss` and `check` exit with status 1.
+`enabled`, `final_check` and `debug` take `true` or `false`, not `1` or `0`. Any of these six problems makes the whole file invalid: the file can't be read or parsed as TOML, it has an unknown key, `enabled`, `final_check` or `debug` is not a boolean, an integer setting is not an integer or is outside its range, `model` is not a string or is blank, or `review_instructions` is not a string or is longer than 8,000 characters. Hooks then skip reviews and show the error once per session until the file changes, and `status`, `notes`, `show`, `know`, `dismiss` and `check` exit with status 1.
 
 Add `model = "your-model-id"` to select a reviewer model. This setting takes precedence for automatic and manual checks, including over a manual `--model` argument. Without a configured model, automatic checks use the hook's session model when available, then the Codex CLI default. Manual checks accept `--model`; without a configured or explicit model, they use the CLI default.
 
