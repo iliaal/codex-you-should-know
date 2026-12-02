@@ -283,6 +283,21 @@ debug = false
 review_instructions = ""
 ```
 
+Integer settings accept these inclusive ranges:
+
+| Setting | Accepted values |
+| --- | --- |
+| `every_n_tools` | 1 to 1000 |
+| `min_interval_seconds` | 0 to 86400 |
+| `max_checks_per_session` | 1 to 1000 |
+| `max_checks_per_hour` | 1 to 1000 |
+| `timeout_seconds` | 1 to 105 |
+| `max_context_chars` | 1000 to 200000 |
+| `retention_days` | 1 to 3650 |
+| `reply_timeout_seconds` | 1 to 86400 |
+
+`enabled`, `final_check` and `debug` take `true` or `false`, not `1` or `0`. An out-of-range value, a wrong type or an unknown key makes the whole file invalid: hooks skip reviews and show the error once per session until the file changes, and `status`, `notes`, `show`, `know`, `dismiss` and `check` exit with status 1.
+
 Add `model = "your-model-id"` to select a reviewer model. This setting takes precedence for automatic and manual checks, including over a manual `--model` argument. Without a configured model, automatic checks use the hook's session model when available, then the Codex CLI default. Manual checks accept `--model`; without a configured or explicit model, they use the CLI default.
 
 Set `enabled = false` to disable the hooks globally. Add `max_checks_per_session = 30` only if you also want a lifetime limit; remove that setting from an older configuration to use the rolling limit alone.
