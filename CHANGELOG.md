@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Retry an initial review once with instructions to use shorter verbatim quotes when its evidence is absent from the conversation excerpt and time and call limits allow.
 - Treat an empty `CODEX_HOME` like an unset one when locating note data, so the default stays under `~/.codex/you-should-know` instead of following the current project. Explicit data-directory overrides still take precedence; existing data is not moved.
 - Treat an empty `CODEX_HOME` as unset in `python3 scripts/dev_update.py`, so the updater finds the installed plugin under `~/.codex` instead of the current directory.
 - Stop `python3 scripts/dev_update.py` before updating when dirty nested repositories prevent Git from creating a new stash, preserving existing stashes and nested edits instead of restoring and dropping an unrelated saved stash.
