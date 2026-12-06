@@ -88,7 +88,7 @@ Start a new session after updating. Review and trust any new or modified definit
 
 ## Use
 
-Continue working in Codex. After six completed tools (`every_n_tools`), the plugin can start a background check. A finding first becomes a hidden pending candidate. At the next eligible check or at turn end, the reviewer checks the candidate against subsequent conversation activity and the assistant's latest messages. Only a concern that remains unresolved and undisclosed becomes a visible note. This adds one confirmation call per candidate, not per check.
+Continue working in Codex. After six completed tools by default (`every_n_tools`), the plugin can start a background check. A finding first becomes a hidden pending candidate. At the next eligible check or at turn end, the reviewer checks the candidate against subsequent conversation activity and the assistant's latest messages. Only a concern that remains unresolved and undisclosed becomes a visible note. This adds one confirmation call per candidate, not per check.
 
 When the conversation exceeds the input limits (`max_context_chars` characters, 60,000 by default), the plugin prioritizes the latest three user messages and two final assistant replies, then fills remaining space with recent activity in its original order. This keeps current requests and recent disclosures visible during long tool sequences and resumed conversations. Both transcript clipping and the final prompt byte limit preserve these priorities. Long messages can still be shortened, and older requirements can fall outside the excerpt; the reviewer must not infer a problem from omitted context alone.
 
@@ -125,7 +125,7 @@ The initial reply options appear when the turn finishes. Use the `ysk` prefix to
 | `ysk 2` | Mark the topic as known so it stays suppressed while retained. |
 | `ysk 3` | Dismiss the note and suppress its topic while retained. |
 
-Bare numbers and phrases such as `tell me more` and `dismiss` also work unless the assistant's latest message ends with a question or includes numbered or lettered choices. In those cases, the menu asks for `ysk N`, and unprefixed answers reach the assistant. The prefix is also required when the transcript is unavailable. Reply shortcuts expire ten minutes after the latest menu appears (`reply_timeout_seconds`, 600 by default); continuing ordinary work pauses them until the next end-of-turn menu.
+Bare numbers and phrases such as `tell me more` and `dismiss` also work unless the assistant's latest message ends with a question or includes numbered or lettered choices. In those cases, the menu asks for `ysk N`, and unprefixed answers reach the assistant. The prefix is also required when the transcript is unavailable. By default, reply shortcuts expire ten minutes after the latest menu appears (`reply_timeout_seconds`, 600 seconds); continuing ordinary work pauses them until the next end-of-turn menu.
 
 After you choose **1**, the plugin displays the explanation and evidence with only these options:
 
