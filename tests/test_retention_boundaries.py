@@ -176,3 +176,41 @@ def test_prune_failure_rolls_back_all_tables_before_unlinking_locks(
     assert snapshot(state.connection) == expected
     assert not old_lock.exists() and recent_lock.exists()
     assert state.prune(30, NOW) == dict.fromkeys((*TABLES, "locks"), 0)
+
+
+def test_prune_removes_children_of_expired_sessions_even_when_notes_are_recent(state, monkeypatch):
+    old_sessions = ("expired-reminder", "expired-mute")
+    active_sessions = ("at-cutoff", "recent")
+    for session, timestamp in zip(
+        (*old_sessions, *active_sessions), (CUTOFF - 1, CUTOFF - 1, CUTOFF, NOW), strict=True
+    ):
+        monkeypatch.setattr("you_should_know.state.time.time", lambda ts=timestamp: ts)
+        state.observe(session, False)
+
+    monkeypatch.setattr("you_should_know.state.time.time", lambda: NOW)
+    note_ids = []
+    for session in (*old_sessions, *active_sessions):
+        note_id = state.save(session, finding(session), NOW, notify=True)
+        assert note_id is not None
+        note_ids.append(note_id)
+        state.deliver(session, ready=True, turn_id=f"turn-{session}")
+        state.queue_error(session, f"queued-{session}")
+    state.mute("expired-mute")
+    state.mute("recent")
+
+    report = state.prune(30, NOW)
+
+    assert report["sessions"] == report["reminders"] == report["notifications"] == 2
+    assert report["interactions"] == 1  # muting already removed the other interaction
+    assert report["notes"] == report["mutes"] == 0  # no age-based removals
+    assert [state.note(note_id)["topic"] for note_id in note_ids] == [
+        *old_sessions,
+        *active_sessions,
+    ]
+    assert [row["target"] for row in state.connection.execute("SELECT target FROM mutes")] == [
+        "recent"
+    ]
+    for session in old_sessions:
+        assert state.deliver(session) == ([], None)
+    for session in active_sessions:
+        assert state.deliver(session) == ([{"message": f"queued-{session}"}], None)

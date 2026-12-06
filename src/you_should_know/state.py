@@ -1025,13 +1025,11 @@ class State:
             if not acquired:
                 return removed
             with self._transaction():
-                stale_sessions = [
-                    row["session_id"]
-                    for row in self.connection.execute(
-                        "SELECT session_id FROM sessions WHERE touched_at < ?", (cutoff,)
-                    )
-                ]
-                for table in ("notes", "candidates", "sessions", "mutes"):
+                stale_sessions = "SELECT session_id FROM sessions WHERE touched_at < ?"
+                has_stale_sessions = self.connection.execute(
+                    f"SELECT EXISTS ({stale_sessions})", (cutoff,)
+                ).fetchone()[0]
+                for table in ("notes", "candidates", "mutes"):
                     cursor = self.connection.execute(
                         f"DELETE FROM {table} WHERE touched_at < ?", (cutoff,)
                     )
@@ -1041,32 +1039,41 @@ class State:
                         f"DELETE FROM {table} WHERE created_at < ?", (cutoff,)
                     )
                     removed[table] = cursor.rowcount
-                removed["transcript_retries"] = self.connection.execute(
-                    "DELETE FROM transcript_retries WHERE session_id NOT IN "
-                    "(SELECT session_id FROM sessions)"
-                ).rowcount
                 removed["reviewer_backoff"] = self.connection.execute(
                     "DELETE FROM reviewer_backoff WHERE retry_at <= ?", (now,)
                 ).rowcount
                 removed["hook_events"] = self.connection.execute(
                     "DELETE FROM hook_events WHERE seen_at < ?", (cutoff,)
                 ).rowcount
+                # Match children against expired sessions before deleting those
+                # sessions, without issuing a separate statement for each ID.
                 for table in ("reminders", "interactions", "notifications"):
                     removed[table] = self.connection.execute(
                         f"DELETE FROM {table} WHERE note_id IS NOT NULL "
                         "AND note_id NOT IN (SELECT id FROM notes)"
                     ).rowcount
-                    for session_id in stale_sessions:
+                    if has_stale_sessions:
                         removed[table] += self.connection.execute(
-                            f"DELETE FROM {table} WHERE session_id = ?", (session_id,)
+                            f"DELETE FROM {table} WHERE session_id IN ({stale_sessions})",
+                            (cutoff,),
                         ).rowcount
                 removed["notifications"] += self.connection.execute(
                     "DELETE FROM notifications WHERE created_at < ?", (cutoff,)
                 ).rowcount
-                for session_id in stale_sessions:
+                removed["sessions"] = 0
+                if has_stale_sessions:
                     self.connection.execute(
-                        "DELETE FROM mutes WHERE scope = 'session' AND target = ?", (session_id,)
+                        "DELETE FROM mutes WHERE scope = 'session' "
+                        f"AND target IN ({stale_sessions})",
+                        (cutoff,),
                     )
+                    removed["sessions"] = self.connection.execute(
+                        "DELETE FROM sessions WHERE touched_at < ?", (cutoff,)
+                    ).rowcount
+                removed["transcript_retries"] = self.connection.execute(
+                    "DELETE FROM transcript_retries WHERE session_id NOT IN "
+                    "(SELECT session_id FROM sessions)"
+                ).rowcount
             active_keys = {
                 hashlib.sha256(row["session_id"].encode()).hexdigest()
                 for row in self.connection.execute("SELECT session_id FROM sessions")
