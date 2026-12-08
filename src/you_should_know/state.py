@@ -66,7 +66,8 @@ class State:
         os.close(descriptor)
         self.connection = sqlite3.connect(path, timeout=5)
         self.connection.row_factory = sqlite3.Row
-        self.connection.create_function("canonical_cwd", 1, _stored_cwd)
+        self._report_cwd_cache: dict[str | None, str] | None = None
+        self.connection.create_function("canonical_cwd", 1, self._resolve_stored_cwd)
         self.connection.executescript("""
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY,
@@ -765,6 +766,14 @@ class State:
                 )
             return result
 
+    def _resolve_stored_cwd(self, cwd: str | None) -> str:
+        cache = self._report_cwd_cache
+        if cache is None:
+            return _stored_cwd(cwd)
+        if cwd not in cache:
+            cache[cwd] = _stored_cwd(cwd)
+        return cache[cwd]
+
     @staticmethod
     def _cwd_filter(cwd: str | None) -> tuple[str, tuple[str, ...]]:
         if cwd is None:
@@ -883,6 +892,19 @@ class State:
     ) -> dict[str, Any]:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("History limit must be a positive integer")
+        if cwd is None:
+            return self._diagnostics(cwd, limit=limit, include_skipped=include_skipped)
+
+        # The scoped queries revisit sessions and project mutes. Share filesystem
+        # resolutions for this report only; the next report must see symlink changes.
+        previous_cache = self._report_cwd_cache
+        self._report_cwd_cache = {}
+        try:
+            return self._diagnostics(cwd, limit=limit, include_skipped=include_skipped)
+        finally:
+            self._report_cwd_cache = previous_cache
+
+    def _diagnostics(self, cwd: str | None, *, limit: int, include_skipped: bool) -> dict[str, Any]:
         scope, params = self._cwd_filter(cwd)
 
         def recent_checks(condition: str = "1") -> list[dict[str, Any]]:

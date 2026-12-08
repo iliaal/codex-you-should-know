@@ -135,3 +135,39 @@ def test_empty_history_does_not_resolve_directories(state, monkeypatch):
     monkeypatch.setattr(state_module, "_stored_cwd", unexpected)
     report = state.diagnostics()
     assert all(report[history] == [] for history in HISTORIES)
+
+
+def test_scoped_diagnostics_shares_resolutions_without_retaining_dangling_aliases(
+    state, tmp_path, monkeypatch
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    alias = tmp_path / "alias"
+    stored_directory(state, "selected", str(project))
+    add_history(state, "selected", 1)
+    for index in range(3):
+        session = f"alias-{index}"
+        stored_directory(state, session, str(alias))
+        add_history(state, session, 1)
+
+    calls = Counter()
+    original = state_module._canonical_cwd
+
+    def counted(cwd):
+        calls[cwd] += 1
+        return original(cwd)
+
+    monkeypatch.setattr(state_module, "_canonical_cwd", counted)
+    report = state.diagnostics(cwd=str(project))
+    assert report["total_checks"] == 1
+    assert calls[str(alias)] == 1
+
+    alias.symlink_to(project, target_is_directory=True)
+    assert state.diagnostics(cwd=str(project))["total_checks"] == 4
+
+    alias.unlink()
+    alias.symlink_to(other, target_is_directory=True)
+    assert {row["session_id"] for row in state.status(cwd=str(project))} == {"selected"}
+    assert state.diagnostics(cwd=str(project))["total_checks"] == 1
