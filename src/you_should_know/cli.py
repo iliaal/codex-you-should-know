@@ -578,7 +578,7 @@ def notifications(
     session_id: str,
     ready: bool = False,
     turn_id: str | None = None,
-    explicit_only: bool = False,
+    explicit_only: bool | Callable[[], bool] = False,
 ) -> dict[str, str]:
     pending, active = state.deliver(session_id, ready, turn_id)
     messages = []
@@ -594,7 +594,9 @@ def notifications(
         if active["id"] not in shown:
             messages.append(hook_result({"status": "finding", "note": active})["systemMessage"])
         reminder = any(item.get("reminder") for item in pending)
-        if explicit_only:
+        # Reading the transcript is only needed if an active reply hint is shown.
+        explicit = explicit_only() if callable(explicit_only) else explicit_only
+        if explicit:
             messages.append(EXPLICIT_DETAIL_HINT if active["expanded"] else EXPLICIT_REPLY_HINT)
         elif active["expanded"]:
             messages.append(DETAIL_REMINDER_HINT if reminder else DETAIL_HINT)
@@ -873,14 +875,14 @@ def main(argv: list[str] | None = None) -> int:
         elif event and args.command == "notify":
             output = notifications(state, event["session_id"])
         elif event:
-            path = event.get("transcript_path")
-            if not isinstance(path, str) or not path:
+            transcript_path = event.get("transcript_path")
+            if not isinstance(transcript_path, str) or not transcript_path:
                 raise ValueError("Codex did not provide transcript_path; this check cannot run")
             result = check(
                 state,
                 config,
                 event["session_id"],
-                Path(path),
+                Path(transcript_path),
                 event["hook_event_name"],
                 event.get("model"),
             )
@@ -894,7 +896,9 @@ def main(argv: list[str] | None = None) -> int:
                     event["session_id"],
                     ready=True,
                     turn_id=event.get("turn_id"),
-                    explicit_only=assistant_waiting(path, on_error=record_reply_error),
+                    explicit_only=lambda: assistant_waiting(
+                        transcript_path, on_error=record_reply_error
+                    ),
                 )
                 if event["hook_event_name"] == "Stop"
                 else {}
