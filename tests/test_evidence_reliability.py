@@ -354,6 +354,42 @@ def test_diagnostic_anchor_search_bounds_query_work_on_repetitive_transcripts(mo
     assert all(quote["nearest"]["ratio"] > 0.99 for quote in details["quotes"])
 
 
+def test_diagnostic_anchor_index_is_shared_without_changing_per_quote_ties(monkeypatch):
+    seen = []
+
+    class CountingMatcher(SequenceMatcher):
+        def set_seq2(self, b):
+            if len(b) > 500:
+                seen.append(b)
+            super().set_seq2(b)
+
+    monkeypatch.setattr(assessment, "SequenceMatcher", CountingMatcher)
+    first = "x" * 600 + "\nBuild passed"
+    second = "y" * 600 + "\nSnapshot changed"
+    third = "z" * 600 + "\nSnapshot changed"
+    transcript = "\n".join(
+        frame(f"tool result: {index}", body) for index, body in enumerate((first, second, third), 1)
+    )
+    details = assessment.evidence_diagnostics(
+        finding_response(["Build passed", "Snapshot changad", None, "Snapshot changad", ""]),
+        transcript,
+        "Reviewer evidence does not occur in the supplied conversation",
+    )
+    assert details is not None
+    exact, approximate, invalid, repeated, empty = details["quotes"]
+    assert exact["nearest"]["source"] == "tool result: 1"
+    assert exact["nearest"]["ratio"] == 1.0
+    assert approximate["nearest"]["source"] == "tool result: 2"
+    assert approximate["nearest"]["text"] == "Snapshot changed"
+    assert approximate["nearest"]["differences"] == [
+        {"operation": "replace", "quote_span": [14, 15], "match_span": [14, 15]}
+    ]
+    assert repeated == approximate
+    assert repeated["nearest"] is not approximate["nearest"]
+    assert invalid["nearest"] is empty["nearest"] is None
+    assert seen == [first, second, third]
+
+
 def test_excerpt_never_turns_partial_truncation_markers_into_tool_evidence():
     original = frame("tool result: id=1", "first\n[... content truncated ...]\nlast")
     shown = assessment._excerpt(original, 30)

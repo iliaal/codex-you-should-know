@@ -106,27 +106,39 @@ def _escaped(text: str, maximum: int = 500) -> str:
     return json.dumps(text[:maximum], ensure_ascii=True)[1:-1][:maximum]
 
 
-def _nearest(quote: str, blocks: list[tuple[str, str]]) -> dict | None:
-    if not quote:
-        return None
-    best: tuple[float, str, str] | None = None
+def _nearest_matches(quotes: list[str], blocks: list[tuple[str, str]]) -> dict[int, dict]:
+    # Index each block once even when several rejected quotes need an anchor.
+    # Keep just one full block index live, and preserve the first match on ties.
+    pending = {index: quote for index, quote in enumerate(quotes) if quote}
+    best: dict[int, tuple[float, str, str, SequenceMatcher]] = {}
+    anchor_matcher = SequenceMatcher()
     for label, body in blocks:
+        if not pending:
+            break
         if not body:
             continue
-        anchor = SequenceMatcher(None, quote, body).find_longest_match()
-        start = max(0, anchor.b - anchor.a)
-        text = body[start : start + len(quote)]
-        ratio = SequenceMatcher(None, quote, text, autojunk=False).ratio()
-        if best is None or ratio > best[0]:
-            best = ratio, label, text
-        if ratio == 1:
-            break
-    if best is None:
-        return None
-    ratio, label, text = best
+        anchor_matcher.set_seq2(body)
+        for index, quote in list(pending.items()):
+            anchor_matcher.set_seq1(quote)
+            anchor = anchor_matcher.find_longest_match()
+            start = max(0, anchor.b - anchor.a)
+            text = body[start : start + len(quote)]
+            match = SequenceMatcher(None, quote, text, autojunk=False)
+            ratio = match.ratio()
+            if index not in best or ratio > best[index][0]:
+                best[index] = ratio, label, text, match
+            if ratio == 1:
+                del pending[index]
+    return {
+        index: _describe_match(ratio, label, text, match)
+        for index, (ratio, label, text, match) in best.items()
+    }
+
+
+def _describe_match(ratio: float, label: str, text: str, match: SequenceMatcher) -> dict:
     differences = [
         {"operation": tag, "quote_span": [i1, i2], "match_span": [j1, j2]}
-        for tag, i1, i2, j1, j2 in SequenceMatcher(None, quote, text, autojunk=False).get_opcodes()
+        for tag, i1, i2, j1, j2 in match.get_opcodes()
         if tag != "equal"
     ]
     return {
@@ -149,9 +161,13 @@ def evidence_diagnostics(response: object, transcript: str, reason: str) -> dict
         return None
     evidence = value["evidence"]
     quotes = evidence if isinstance(evidence, list) else [evidence]
+    shown_quotes = quotes[:8]
     blocks = _evidence_blocks(transcript)
+    nearest = _nearest_matches(
+        [quote[:500] if isinstance(quote, str) else "" for quote in shown_quotes], blocks
+    )
     diagnostics = []
-    for quote in quotes[:8]:
+    for index, quote in enumerate(shown_quotes):
         text = quote if isinstance(quote, str) else json.dumps(quote, ensure_ascii=True)
         diagnostics.append(
             {
@@ -166,7 +182,7 @@ def evidence_diagnostics(response: object, transcript: str, reason: str) -> dict
                         if isinstance(quote, str) and quote and quote in body
                     )
                 )[:8],
-                "nearest": _nearest(text[:500], blocks) if isinstance(quote, str) else None,
+                "nearest": nearest.get(index),
             }
         )
     return {
