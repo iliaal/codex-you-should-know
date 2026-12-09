@@ -59,6 +59,12 @@ def _location(path: Path) -> dict[str, Any]:
     return location
 
 
+def _format_line_prefix(location: dict[str, Any]) -> None:
+    prefix = location["line_prefix"]
+    if isinstance(prefix, bytes):
+        location["line_prefix"] = repr(prefix)
+
+
 @contextmanager
 def _stream(path: Path, location: dict[str, Any]) -> Generator[BinaryIO]:
     try:
@@ -80,9 +86,11 @@ def _stream(path: Path, location: dict[str, Any]) -> Generator[BinaryIO]:
                         remaining -= len(chunk)
                     location["line_number"] = line
                     error.args = (re.sub(r"(?<=line )\d+$", str(line), str(error)),)
+                _format_line_prefix(location)
                 error.diagnostics = location
                 raise
     except OSError as error:
+        _format_line_prefix(location)
         raise TranscriptError(
             f"Cannot read transcript: {error.strerror or type(error).__name__}",
             diagnostics=location,
@@ -223,7 +231,10 @@ def _records(
             record_digest.update(raw)
         line_number += 1
         if location is not None:
-            location.update(line_number=line_number, line_prefix=repr(raw[:200]), byte_offset=start)
+            # Keep the observed prefix, but only format it when reporting an error.
+            location["line_number"] = line_number
+            location["line_prefix"] = raw[:200]
+            location["byte_offset"] = start
         if len(raw) > _MAX_LINE_BYTES:
             while raw and not raw.endswith(b"\n"):
                 raw = stream.readline(_MAX_LINE_BYTES + 1)
@@ -245,7 +256,7 @@ def _records(
         if checkpoint is not None and record_digest is not None:
             digest = record_digest
             checkpoint["sha256"] = digest.hexdigest()
-        if not raw.strip():
+        if raw.isspace():
             continue
         try:
             row = json.loads(raw)
@@ -465,9 +476,11 @@ def _read(
         if not recognized:
             raise TranscriptError("Empty or unsupported transcript; expected a Codex JSONL rollout")
     except TranscriptError as exc:
+        _format_line_prefix(location)
         exc.diagnostics = location
         raise
     except OSError as exc:
+        _format_line_prefix(location)
         raise TranscriptError(
             f"Cannot read transcript: {exc.strerror or type(exc).__name__}", diagnostics=location
         ) from exc
