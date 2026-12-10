@@ -1,5 +1,8 @@
 """Synthetic Codex rollout fixtures; no captured user conversations."""
 
+import errno
+import hashlib
+import io
 import json
 import sys
 import tracemalloc
@@ -505,6 +508,40 @@ def test_parse_errors_capture_file_and_failing_bytes(tmp_path: Path, bad_line: b
     assert diagnostic["mtime_ns"] == path.stat().st_mtime_ns
     assert diagnostic["line_number"] == 2
     assert diagnostic["line_prefix"] == repr(bad_line[:200])
+
+
+@pytest.mark.parametrize("reader", [read_snapshot, last_assistant_message])
+def test_io_error_keeps_last_observed_prefix_serializable(tmp_path, monkeypatch, reader):
+    path = rollout(tmp_path, message("assistant", "é" * 200))
+    original = path.read_bytes().splitlines(keepends=True)[-1]
+
+    class InterruptedRead(io.BufferedReader):
+        records = 0
+
+        def readline(self, size=-1):
+            if self.records == 2:
+                raise OSError(errno.EIO, "test read failure")
+            self.records += 1
+            return super().readline(size)
+
+    monkeypatch.setattr(Path, "open", lambda file, *_: InterruptedRead(io.FileIO(file)))
+    with pytest.raises(TranscriptError, match="test read failure") as caught:
+        reader(path)
+    details = json.loads(json.dumps(caught.value.diagnostics))
+    assert details["line_number"] == 2
+    assert details["line_prefix"] == repr(original[:200])
+
+
+def test_snapshot_hash_includes_whitespace_only_records(tmp_path):
+    path = rollout(tmp_path, message("user", "Inventory check"))
+    with path.open("ab") as stream:
+        stream.write(b" \t\r\v\f\n")
+    checkpoint = {}
+    text, cursor = read_snapshot(path, checkpoint=checkpoint)
+    raw = path.read_bytes()
+    assert list(source_blocks(text)) == [("user", "Inventory check")]
+    assert cursor == len(raw)
+    assert checkpoint["sha256"] == hashlib.sha256(raw).hexdigest()
 
 
 def test_invalid_visible_payload_has_line_diagnostics(tmp_path: Path) -> None:
