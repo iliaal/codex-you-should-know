@@ -197,6 +197,8 @@ def test_configured_review_focus_reaches_reviewer(state, transcript, monkeypatch
     "question",
     [
         "Which option: 1, 2 or 3?",
+        "要保留、替换还是忽略？",
+        "أي خيار تريد؟",
         "Choose:\n1. Keep\n2. Replace\n3. Dismiss",
         "Choose:\nA) Keep\nB) Dismiss",
         "Choose:\n**1.** Keep\n**2.** Replace\n**3.** Dismiss",
