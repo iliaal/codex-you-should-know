@@ -607,9 +607,7 @@ def test_mute_and_unmute_control_real_hook_path(
     assert calls == [True]
 
 
-def test_stop_without_reply_hint_does_not_scan_transcript(
-    state, transcript, monkeypatch, capsys
-):
+def test_stop_without_reply_hint_does_not_scan_transcript(state, transcript, monkeypatch, capsys):
     (state.directory / "config.toml").write_text("final_check = false\n")
     scans = []
 
