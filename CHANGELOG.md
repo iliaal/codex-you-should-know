@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Use the saved note without rereading the transcript for explicit mark-known, dismiss, and chat replies, avoiding unrelated transcript errors. On Linux x86-64, the prompt hook for `ysk 3` in a conversation with 2,000 tool results took 61.18 ms instead of 86.52 ms. Bare replies and the details menu still check the conversation.
 - Retry an initial review once with instructions to use shorter verbatim quotes when its evidence is absent from the conversation excerpt and time and call limits allow.
 - Treat an empty `CODEX_HOME` like an unset one when locating note data, so the default stays under `~/.codex/you-should-know` instead of following the current project. Explicit data-directory overrides still take precedence; existing data is not moved.
 - Treat an empty `CODEX_HOME` as unset in `python3 scripts/dev_update.py`, so the updater finds the installed plugin under `~/.codex` instead of the current directory.

@@ -592,6 +592,45 @@ def test_dismiss_reply_is_local_and_persistent(state, finding, monkeypatch, caps
 
 
 @pytest.mark.parametrize(
+    "prompt,status,continues,reads_transcript",
+    [
+        ("YSK KNOWN!", "known", False, False),
+        ("ysk 4: Explain the tradeoff", "new", True, False),
+        ("ysk 1", "new", False, True),
+    ],
+)
+def test_note_reply_reads_transcript_only_when_needed(
+    state, finding, monkeypatch, capsys, prompt, status, continues, reads_transcript
+):
+    identifier = state.save("s", finding, 100, notify=True)
+    state.deliver("s", ready=True, turn_id="finished-turn")
+    if continues:
+        assert state.reply("s", "more", turn_id="details-turn") is not None
+    broken_path = state.directory / "broken.jsonl"
+    broken_path.write_text("{not json}\n")
+    output = run_hook(
+        state,
+        monkeypatch,
+        capsys,
+        {
+            "session_id": "s",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt,
+            "turn_id": "reply-turn",
+            "transcript_path": str(broken_path),
+        },
+    )
+    assert output["continue"] is continues
+    if continues:
+        assert finding.summary in output["hookSpecificOutput"]["additionalContext"]
+    if prompt == "ysk 1":
+        assert "ysk 3" in output["systemMessage"]
+    assert state.note(identifier)["status"] == status
+    errors = state.diagnostics()["recent_transcript_errors"]
+    assert [error["phase"] for error in errors] == (["reply"] if reads_transcript else [])
+
+
+@pytest.mark.parametrize(
     "prompt",
     [
         "chat in main session",

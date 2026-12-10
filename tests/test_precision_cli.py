@@ -665,15 +665,17 @@ def test_invalid_transcript_requires_explicit_note_reply(
         "prompt": prompt,
     }
     result = hook(monkeypatch, capsys, event)
+    errors = state.diagnostics()["recent_transcript_errors"]
     if prompt == "3":
         assert result == {}
         assert state.note(identifier)["status"] == "new"
+        assert len(errors) == 1
+        assert errors[0]["phase"] == "reply"
+        assert errors[0]["diagnostics"]["transcript_errors"][0]["path"] == str(transcript)
     else:
         assert result["continue"] is False
         assert state.note(identifier)["status"] == "dismissed"
-    check = state.diagnostics()["recent_transcript_errors"][0]
-    assert check["phase"] == "reply"
-    assert check["diagnostics"]["transcript_errors"][0]["path"] == str(transcript)
+        assert errors == []
     assert state.session("s").consecutive_transcript_failures == 0
 
 

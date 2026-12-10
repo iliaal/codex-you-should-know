@@ -660,11 +660,11 @@ def reply(
         separator and REPLY_ACTIONS.get(prefix.strip()) == "chat"
     ):
         action = "chat"
-    # Only a note action reads explicit_only, which may scan the whole transcript.
-    explicit = action is not None and (
-        explicit_only() if callable(explicit_only) else explicit_only
-    )
-    if explicit and not text.startswith("ysk "):
+    # Bare actions need disambiguation; "more" also needs the next reply hint.
+    prefixed = text.startswith("ysk ")
+    needs_reply_hint = action is not None and (not prefixed or action == "more")
+    explicit = needs_reply_hint and (explicit_only() if callable(explicit_only) else explicit_only)
+    if explicit and not prefixed:
         action = None
     note = state.reply(session_id, action, turn_id, timeout_seconds=timeout_seconds)
     if note is None:
