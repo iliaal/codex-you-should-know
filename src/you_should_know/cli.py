@@ -616,7 +616,8 @@ def assistant_waiting(
         if on_error is not None:
             on_error(error)
         return True
-    if message.endswith("?"):
+    # Also full-width (U+FF1F, common in Chinese and Japanese) and Arabic (U+061F) marks.
+    if message.endswith(("?", "\uff1f", "\u061f")):
         return True
     options = re.findall(
         r"(?m)^\s*(?:[-*]\s+)?[*_`]*(?:\d+[.)]|[A-Za-z][.)]|"
