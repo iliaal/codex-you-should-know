@@ -95,6 +95,32 @@ def test_retention_keeps_rows_at_the_cutoff(state, monkeypatch, table, offset):
     assert after == ([] if offset < 0 else before)
 
 
+def test_reopening_unindexed_history_preserves_checks_and_indexes_the_cutoff(state):
+    for timestamp in (CUTOFF - 1, CUTOFF, CUTOFF + 1):
+        state.record_check("kept-session", "Stop", "clear", timestamp, 0)
+    with state.connection:
+        state.connection.execute("DROP INDEX IF EXISTS checks_created_at")
+    before = [tuple(row) for row in state.connection.execute("SELECT * FROM checks ORDER BY id")]
+
+    for _ in range(2):
+        with closing(State(state.directory)) as reopened:
+            connection = reopened.connection
+            columns = [
+                row["name"] for row in connection.execute("PRAGMA index_info(checks_created_at)")
+            ]
+            assert columns == ["created_at"]
+            assert [
+                tuple(row) for row in connection.execute("SELECT * FROM checks ORDER BY id")
+            ] == before
+
+    with closing(State(state.directory)) as reopened:
+        assert reopened.prune(30, NOW)["checks"] == 1
+        remaining = [
+            tuple(row) for row in reopened.connection.execute("SELECT * FROM checks ORDER BY id")
+        ]
+    assert remaining == before[1:]
+
+
 @pytest.mark.parametrize("offset", [-1, 0, 1], ids=["before", "at", "after"])
 def test_backoff_expires_at_retry_time_instead_of_retention_cutoff(state, offset):
     state.defer_reviewer("synthetic-model", NOW + offset - 30, 30)
