@@ -607,6 +607,27 @@ def test_mute_and_unmute_control_real_hook_path(
     assert calls == [True]
 
 
+def test_stop_without_reply_hint_does_not_scan_transcript(state, transcript, monkeypatch, capsys):
+    (state.directory / "config.toml").write_text("final_check = false\n")
+    scans = []
+
+    def record_scan(path):
+        scans.append(path)
+        return "Which option?"
+
+    monkeypatch.setattr(cli, "last_assistant_message", record_scan)
+    event = {
+        "session_id": "s",
+        "hook_event_name": "Stop",
+        "transcript_path": str(transcript),
+        "turn_id": "done",
+    }
+    assert hook(monkeypatch, capsys, event) == {}
+    state.queue_error("s", "review status only")
+    assert hook(monkeypatch, capsys, event) == {"systemMessage": "review status only"}
+    assert scans == []
+
+
 def test_ambiguous_hints_only_offer_prefixed_actions(
     state, transcript, finding, monkeypatch, capsys
 ):

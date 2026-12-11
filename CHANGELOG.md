@@ -13,6 +13,7 @@
 
 ### Performance
 
+- Stop hooks only scan the transcript for reply hints when there is an active note to answer. On Linux x86-64, a Stop hook on an already-reviewed conversation with 6,000 tool outputs and no active note took 44.31 ms instead of 76.18 ms. Review eligibility and active-note hints are unchanged.
 - Batch cleanup for expired sessions during status and Stop hooks instead of issuing separate SQLite deletes for every session. Retention cutoffs and which records are kept are unchanged.
 - Index each transcript block once when a review rejects multiple evidence quotes. With three unmatched quotes from a 12-result build transcript, a local Stop check took 6.85 ms instead of 12.86 ms with a stubbed reviewer (Linux x86-64). Evidence decisions and saved diagnostics are unchanged.
 - Resolve each stored path once while assembling diagnostics for `status --cwd`, instead of repeating filesystem lookups across its queries. On a history of 1,500 sessions and 10,500 checks, the report took 104.4 ms instead of 414.9 ms. Each new report still sees changes to symlinks and missing paths.
