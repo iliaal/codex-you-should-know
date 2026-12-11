@@ -150,6 +150,7 @@ class State:
                 model_source TEXT,
                 diagnostics TEXT NOT NULL DEFAULT '{}'
             );
+            CREATE INDEX IF NOT EXISTS checks_created_at ON checks(created_at);
             CREATE TABLE IF NOT EXISTS hook_events (
                 session_id TEXT NOT NULL,
                 event TEXT NOT NULL,
