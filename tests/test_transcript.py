@@ -610,3 +610,39 @@ def test_metadata_integers_within_decode_limit_remain_supported(
         assert list(source_blocks(read_snapshot(path)[0])) == [("assistant", "Done.")]
     finally:
         sys.set_int_max_str_digits(limit)
+
+
+def test_snapshot_keeps_digest_and_offsets_after_oversized_record(tmp_path: Path) -> None:
+    path = rollout(tmp_path, message("assistant", "Before"))
+    payload = {"type": "response_item", "payload": message("assistant", "After")}
+    with path.open("ab") as stream:
+        stream.write(b" " * 2_100_000 + b"\n\t\r\n")
+        stream.write(json.dumps(payload).encode() + b"\n")
+    raw = path.read_bytes()
+    checkpoint: dict[str, str] = {}
+    text, offset = read_snapshot(path, checkpoint=checkpoint)
+    assert list(source_blocks(text)) == [("assistant", "Before"), ("assistant", "After")]
+    assert offset == len(raw)
+    assert checkpoint["sha256"] == hashlib.sha256(raw).hexdigest()
+
+    failure = b'{"broken":\n'
+    with path.open("ab") as stream:
+        stream.write(failure)
+    with pytest.raises(TranscriptError, match="Invalid JSONL at transcript line 6") as caught:
+        read_snapshot(path, checkpoint={})
+    assert caught.value.diagnostics["byte_offset"] == offset
+    assert caught.value.diagnostics["line_prefix"] == repr(failure)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16-be"])
+def test_snapshot_keeps_json_byte_decoding_and_digest(tmp_path: Path, encoding: str) -> None:
+    path = rollout(tmp_path)
+    payload = {"type": "response_item", "payload": message("assistant", "Terminé")}
+    with path.open("ab") as stream:
+        stream.write((json.dumps(payload, ensure_ascii=False) + "\n").encode(encoding))
+    checkpoint: dict[str, str] = {}
+    text, offset = read_snapshot(path, checkpoint=checkpoint)
+    assert text == frame("assistant", "Terminé")
+    raw = path.read_bytes()
+    assert offset == len(raw)
+    assert checkpoint["sha256"] == hashlib.sha256(raw).hexdigest()

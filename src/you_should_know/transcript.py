@@ -221,14 +221,13 @@ def _records(
     digest: Any = None,
 ) -> Iterator[tuple[dict | None, str | None]]:
     line_number = 0
+    position = stream.tell()
     while True:
-        start = stream.tell()
+        start = position
         raw = stream.readline(_MAX_LINE_BYTES + 1)
         if not raw:
-            return
-        record_digest = digest.copy() if digest is not None else None
-        if record_digest is not None:
-            record_digest.update(raw)
+            break
+        position += len(raw)
         line_number += 1
         if location is not None:
             # Keep the observed prefix, but only format it when reporting an error.
@@ -236,38 +235,46 @@ def _records(
             location["line_prefix"] = raw[:200]
             location["byte_offset"] = start
         if len(raw) > _MAX_LINE_BYTES:
+            # Only an oversized record needs a speculative hash: its first bytes
+            # are consumed before we know whether the record has a newline.
+            record_digest = digest.copy() if digest is not None else None
+            if record_digest is not None:
+                record_digest.update(raw)
             while raw and not raw.endswith(b"\n"):
                 raw = stream.readline(_MAX_LINE_BYTES + 1)
+                position += len(raw)
                 if record_digest is not None:
                     record_digest.update(raw)
             if complete_only and not raw.endswith(b"\n"):
                 stream.seek(start)
                 yield None, _INCOMPLETE
-                return
-            if checkpoint is not None and record_digest is not None:
-                digest = record_digest
-                checkpoint["sha256"] = digest.hexdigest()
+                break
+            digest = record_digest
             yield None, "[Oversized transcript record omitted]"
             continue
         if complete_only and not raw.endswith(b"\n"):
             stream.seek(start)
             yield None, _INCOMPLETE
-            return
-        if checkpoint is not None and record_digest is not None:
-            digest = record_digest
-            checkpoint["sha256"] = digest.hexdigest()
+            break
+        if digest is not None:
+            digest.update(raw)
         if raw.isspace():
             continue
         try:
-            row = json.loads(raw)
+            # A compact object prefix excludes a BOM and UTF-16/32. Decode
+            # it with the same surrogate policy as json.loads(bytes).
+            text = raw.decode("utf-8", "surrogatepass") if raw.startswith(b'{"') else raw
+            row = json.loads(text)
         except (ValueError, RecursionError) as exc:
             if not raw.endswith(b"\n"):
                 yield None, _INCOMPLETE
-                return
+                break
             raise TranscriptError(f"Invalid JSONL at transcript line {line_number}") from exc
         if not isinstance(row, dict):
             raise TranscriptError(f"Expected a Codex rollout object at line {line_number}")
         yield row, None
+    if checkpoint is not None and digest is not None:
+        checkpoint["sha256"] = digest.hexdigest()
 
 
 def _text_content(value: object) -> str:

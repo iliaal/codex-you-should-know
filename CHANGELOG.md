@@ -19,6 +19,7 @@
 - Index each transcript block once when a review rejects multiple evidence quotes. With three unmatched quotes from a 12-result build transcript, a local Stop check took 6.85 ms instead of 12.86 ms with a stubbed reviewer (Linux x86-64). Evidence decisions and saved diagnostics are unchanged.
 - Resolve each stored path once while assembling diagnostics for `status --cwd`, instead of repeating filesystem lookups across its queries. On a history of 1,500 sessions and 10,500 checks, the report took 104.4 ms instead of 414.9 ms. Each new report still sees changes to symlinks and missing paths.
 - Defer diagnostic formatting and avoid copying nonblank lines when reading Codex transcripts. On Linux x86-64, a local repeat review check of an unchanged 6,000-tool-output transcript took 38.00 ms instead of 43.18 ms, without a model call.
+- Speed up Codex transcript snapshots by keeping the running byte position and hashing complete records in place, with a direct UTF-8 path for ordinary JSON object lines. A local repeat Stop check of a 6,000-tool-result transcript took 22.62 ms instead of 27.26 ms on Linux x86-64, with identical excerpts and checkpoint hashes.
 
 ## [0.3.6] - 2026-11-18
 
