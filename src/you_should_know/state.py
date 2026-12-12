@@ -832,15 +832,20 @@ class State:
             identifiers = [identifier for identifier in identifiers if identifier is not None]
             if not identifiers:
                 continue
-            placeholders = ",".join("?" for _ in identifiers)
-            related = {
-                row["id"]: dict(row)
-                for row in self.connection.execute(
-                    f"SELECT id, session_id, status, topic, summary{extra} FROM {table} "
-                    f"WHERE id IN ({placeholders})",
-                    identifiers,
+            # The history limit can exceed this connection's SQL parameter limit.
+            batch_size = max(1, self.connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+            related = {}
+            for start in range(0, len(identifiers), batch_size):
+                batch = identifiers[start : start + batch_size]
+                placeholders = ",".join("?" for _ in batch)
+                related.update(
+                    (row["id"], dict(row))
+                    for row in self.connection.execute(
+                        f"SELECT id, session_id, status, topic, summary{extra} FROM {table} "
+                        f"WHERE id IN ({placeholders})",
+                        batch,
+                    )
                 )
-            }
             for item in checks:
                 record = related.get(item[f"{field}_id"])
                 if record is not None and record["session_id"] == item["session_id"]:
