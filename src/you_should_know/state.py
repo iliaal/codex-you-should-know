@@ -17,6 +17,10 @@ from .config import Config
 _TRANSCRIPT_FAILURE_THRESHOLD = 3
 
 
+def _topic_id(normalized: str) -> str:
+    return hashlib.sha256(normalized.encode()).hexdigest()[:12]
+
+
 def _canonical_cwd(cwd: str) -> str:
     if not cwd:
         return ""
@@ -366,6 +370,11 @@ class State:
 
     def has_topic(self, topic: str) -> bool:
         normalized = topic_key(topic).casefold()
+        key = _topic_id(normalized)
+        row = self.connection.execute("SELECT topic FROM notes WHERE id = ?", (key,)).fetchone()
+        if row and topic_key(row["topic"]).casefold() == normalized:
+            return True
+        # Older note IDs do not necessarily use the current normalization.
         return any(
             topic_key(row["topic"]).casefold() == normalized
             for row in self.connection.execute("SELECT topic FROM notes")
@@ -586,7 +595,7 @@ class State:
 
     def _save(self, session_id: str, finding: Finding, now: float, notify: bool) -> str | None:
         normalized = topic_key(finding.topic).casefold()
-        key = hashlib.sha256(normalized.encode()).hexdigest()[:12]
+        key = _topic_id(normalized)
         for row in self.connection.execute("SELECT id, topic FROM notes"):
             if topic_key(row["topic"]).casefold() == normalized:
                 self.connection.execute(

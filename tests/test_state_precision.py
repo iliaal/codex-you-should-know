@@ -29,6 +29,31 @@ def test_dedup_normalizes_case_without_changing_legacy_note_ids(tmp_path):
     state.close()
 
 
+def test_topic_lookup_keeps_legacy_ids_and_checks_the_topic(tmp_path):
+    state = State(tmp_path)
+    identifier = state.save("session", finding("Vendor Settings"), 1)
+    assert identifier
+    assert state.has_topic("VENDOR  Settings")
+
+    def set_note_id(source: str, destination: str) -> None:
+        with state.connection:
+            state.connection.execute("UPDATE notes SET id = ? WHERE id = ?", (destination, source))
+
+    # An older store can have the right topic under a different ID.
+    set_note_id(identifier, "legacy-note")
+    assert state.has_topic("vendor settings")
+
+    # The short ID alone does not prove we found a matching topic.
+    unrelated = state.save("session", finding("Invoice schedule"), 2)
+    assert unrelated
+    set_note_id(unrelated, identifier)
+    assert state.has_topic("vendor settings")
+    with state.connection:
+        state.connection.execute("DELETE FROM notes WHERE id = 'legacy-note'")
+    assert not state.has_topic("vendor settings")
+    state.close()
+
+
 def test_reply_target_expires_after_ten_minutes(tmp_path, monkeypatch):
     now = [1000.0]
     monkeypatch.setattr("you_should_know.state.time.time", lambda: now[0])
