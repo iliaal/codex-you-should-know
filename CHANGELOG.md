@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-12
+
 ### Fixed
 
 - Pass bare answers such as `3` to the assistant when its latest message ends with a full-width (`？`) or Arabic (`؟`) question mark, instead of treating them as note actions.
@@ -23,6 +25,8 @@
 - Defer diagnostic formatting and avoid copying nonblank lines when reading Codex transcripts. On Linux x86-64, a local repeat review check of an unchanged 6,000-tool-output transcript took 38.00 ms instead of 43.18 ms, without a model call.
 - Speed up Codex transcript snapshots by keeping the running byte position and hashing complete records in place, with a direct UTF-8 path for ordinary JSON object lines. A local repeat Stop check of a 6,000-tool-result transcript took 22.62 ms instead of 27.26 ms on Linux x86-64, with identical excerpts and checkpoint hashes.
 - Load the reviewer backend, shortcut setup and `ctypes` only when a review, `shortcuts` or a macOS host check needs them. On Linux x86-64 (Intel Xeon @ 2.30GHz), the per-tool `notify` hook took 54.19 ms instead of 62.61 ms and the prompt hook 55.75 ms instead of 64.26 ms (medians of 600 interleaved runs each).
+
+Start a new Codex session after updating. Review and trust any hooks marked modified in `/hooks`.
 
 ## [0.3.6] - 2026-11-18
 
@@ -262,7 +266,8 @@ Initial public version.
 - Added persistent notes, known and dismissed topic tracking, configurable review cadence, and manual checks through a bundled skill and CLI.
 - Named the review hooks in Codex's trust interface.
 
-[Unreleased]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.6...HEAD
+[Unreleased]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.7...HEAD
+[0.3.7]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.3...v0.3.4
