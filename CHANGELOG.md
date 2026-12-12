@@ -11,6 +11,7 @@
 - Treat an empty `CODEX_HOME` as unset in `python3 scripts/dev_update.py`, so the updater finds the installed plugin under `~/.codex` instead of the current directory.
 - Stop `python3 scripts/dev_update.py` before updating when dirty nested repositories prevent Git from creating a new stash, preserving existing stashes and nested edits instead of restoring and dropping an unrelated saved stash.
 - Honor a session’s last recorded project mute when hook input omits its working directory, preventing queued alerts and note replies from bypassing the mute. An explicitly supplied new directory still takes precedence.
+- Keep `status --limit` working for large histories by fetching linked candidates and notes in batches that fit SQLite's parameter limit. Check ordering and the requested row limit are unchanged.
 
 ### Performance
 
