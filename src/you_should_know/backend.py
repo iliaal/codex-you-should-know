@@ -15,9 +15,10 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from .assessment import MAX_PROMPT_BYTES
+
 MAX_OUTPUT_BYTES = 1_048_576
 MAX_RESULT_BYTES = 65_536
-MAX_PROMPT_BYTES = 262_144
 
 _ENVIRONMENT = frozenset(
     {

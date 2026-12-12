@@ -11,7 +11,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import backend
 from .assessment import (
     AssessmentError,
     Finding,
@@ -25,7 +24,6 @@ from .assessment import (
 )
 from .config import Config, ConfigError, data_directory, load_config
 from .host import noninteractive_host
-from .shortcuts import configure_shortcuts
 from .state import Session, State, review_lock
 from .transcript import (
     TranscriptChanged,
@@ -78,6 +76,8 @@ def check(
     model: str | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
+    from . import backend
+
     started = time.monotonic()
     deadline = started + config.timeout_seconds
     session = state.observe(session_id, event == "PostToolUse")
@@ -818,6 +818,8 @@ def main(argv: list[str] | None = None) -> int:
     event = None
     try:
         if args.command == "shortcuts":
+            from .shortcuts import configure_shortcuts
+
             print(json.dumps(configure_shortcuts(args.action, args.config), indent=2))
             return 0
         directory = data_directory(args.data_dir)

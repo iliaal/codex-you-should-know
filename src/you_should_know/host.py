@@ -1,4 +1,3 @@
-import ctypes
 import os
 import re
 import struct
@@ -89,6 +88,8 @@ def darwin_arguments(raw: bytes) -> list[str]:
 
 
 def darwin_process_info(pid: int) -> tuple[int, str, list[str]]:
+    import ctypes
+
     library = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     library.proc_pidinfo.argtypes = [
         ctypes.c_int,

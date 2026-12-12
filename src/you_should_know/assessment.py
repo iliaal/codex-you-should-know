@@ -3,7 +3,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
-from .backend import MAX_PROMPT_BYTES
 from .transcript import _FINAL_ASSISTANT, _TRUNCATED, _clip, frame, source_blocks
 
 
@@ -33,6 +32,7 @@ NO_FINDING_CATEGORIES = (
 )
 
 MAX_REJECTED_RESPONSE_CHARS = 16_384
+MAX_PROMPT_BYTES = 262_144
 
 
 def rejected_response_diagnostics(response: object) -> dict:
