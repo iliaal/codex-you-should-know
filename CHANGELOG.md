@@ -2,9 +2,13 @@
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-13
+
 ### Fixed
 
 - Reopen an up-to-date database without locking it for schema migrations, reducing contention when Codex sessions run hooks at the same time.
+
+Exit Codex sessions using the plugin before updating. Start a new session afterward and review and trust any hooks marked modified in `/hooks`.
 
 ## [0.3.7] - 2026-12-12
 
@@ -270,7 +274,8 @@ Initial public version.
 - Added persistent notes, known and dismissed topic tracking, configurable review cadence, and manual checks through a bundled skill and CLI.
 - Named the review hooks in Codex's trust interface.
 
-[Unreleased]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.7...HEAD
+[Unreleased]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.8...HEAD
+[0.3.8]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.4...v0.3.5
