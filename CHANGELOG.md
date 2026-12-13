@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Performance
+
+- Check the current note ID first when suppressing a repeated topic, keeping the full scan for older IDs and misses. A synthetic local check for the last of 2,000 notes took 1.32 ms instead of 2.46 ms on AMD EPYC 9V74 Linux x86-64 (Python 3.12.16, stubbed reviewer). Deduplication decisions are unchanged.
+
 ## [0.3.8] - 2026-12-13
 
 ### Fixed
