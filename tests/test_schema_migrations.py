@@ -1,11 +1,13 @@
 """Preserve legacy data while sharing schema reads during state initialization."""
 
+import json
 import sqlite3
 from collections import Counter
 
 import pytest
 
 from you_should_know.assessment import Finding
+from you_should_know.cli import main
 from you_should_know.state import State
 
 # Expected backfills for historical fields removed from the populated fixture.
@@ -84,6 +86,7 @@ MISSING_FIELDS = [(table, column) for table, columns in BACKFILLS.items() for co
 def test_missing_fields_backfill_without_overwriting_existing_neighbors(populated, missing):
     expected = rows(populated.connection)
     with populated.connection:
+        populated.connection.execute("PRAGMA user_version = 0")
         for table, column in missing:
             populated.connection.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
             expected[table][0][column] = BACKFILLS[table][column]
@@ -102,6 +105,7 @@ def test_missing_fields_backfill_without_overwriting_existing_neighbors(populate
 )
 def test_session_backfill_uses_latest_activity_or_now(populated, attempt, success, expected):
     with populated.connection:
+        populated.connection.execute("PRAGMA user_version = 0")
         populated.connection.execute(
             "UPDATE sessions SET last_attempt = ?, last_success = ?", (attempt, success)
         )
@@ -113,10 +117,11 @@ def test_session_backfill_uses_latest_activity_or_now(populated, attempt, succes
         reopened.close()
 
 
-def test_schema_cache_does_not_cross_directories_or_reopens(populated, tmp_path):
+def test_unversioned_schema_is_rechecked_after_other_opens(populated, tmp_path):
     other = State(tmp_path / "other")
     other.close()
     with populated.connection:
+        populated.connection.execute("PRAGMA user_version = 0")
         populated.connection.execute("ALTER TABLE checks DROP COLUMN model")
         populated.connection.execute("ALTER TABLE checks DROP COLUMN model_source")
     reopened = State(populated.directory)
@@ -129,6 +134,7 @@ def test_schema_cache_does_not_cross_directories_or_reopens(populated, tmp_path)
 
 def test_later_backfill_failure_rolls_back_earlier_migrations(populated, monkeypatch):
     with populated.connection:
+        populated.connection.execute("PRAGMA user_version = 0")
         populated.connection.execute("ALTER TABLE sessions DROP COLUMN cwd")
         populated.connection.execute("ALTER TABLE notifications DROP COLUMN created_at")
         populated.connection.execute(
@@ -148,9 +154,12 @@ def test_later_backfill_failure_rolls_back_earlier_migrations(populated, monkeyp
         try:
             with pytest.raises(sqlite3.IntegrityError, match="backfill unavailable"):
                 State(populated.directory)
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                connections[0].execute("SELECT 1")
         finally:
             for connection in connections:
                 connection.close()
+    assert populated.connection.execute("PRAGMA user_version").fetchone()[0] == 0
     assert "cwd" not in rows(populated.connection)["sessions"][0]
     assert "created_at" not in rows(populated.connection)["notifications"][0]
     with populated.connection:
@@ -163,7 +172,17 @@ def test_later_backfill_failure_rolls_back_earlier_migrations(populated, monkeyp
         recovered.close()
 
 
-def test_current_database_inspects_each_migration_table_once(populated, monkeypatch):
+def test_notes_opens_current_schema_while_another_connection_writes(populated, capsys):
+    with populated.connection:
+        populated.connection.execute("BEGIN IMMEDIATE")
+        result = main(["--data-dir", str(populated.directory), "notes"])
+        captured = capsys.readouterr()
+        assert result == 0, captured.err
+        assert json.loads(captured.out)["notes"][0]["summary"] == "A consequence."
+
+
+def test_unversioned_current_layout_inspects_each_migration_table_once(populated, monkeypatch):
+    populated.connection.execute("PRAGMA user_version = 0")
     statements = []
     connect = sqlite3.connect
 

@@ -93,6 +93,7 @@ def test_existing_candidate_migrates_without_assistant_claim_judgment(tmp_path):
     state = State(tmp_path)
     identifier = state.candidate("session", finding(), 100, "verbatim transcript", 123)
     with state.connection:
+        state.connection.execute("PRAGMA user_version = 0")
         state.connection.execute("ALTER TABLE candidates DROP COLUMN assistant_claim")
     state.close()
     reopened = State(tmp_path)
@@ -293,6 +294,7 @@ def test_telemetry_migration_preserves_legacy_totals_without_inventing_call_coun
     state = State(tmp_path)
     state.record_check("session", "Stop", "error", 100, 1)
     with state.connection:
+        state.connection.execute("PRAGMA user_version = 0")
         state.connection.execute("ALTER TABLE checks DROP COLUMN model_called")
         state.connection.execute("ALTER TABLE checks DROP COLUMN usage_reported")
     state.close()
@@ -309,6 +311,7 @@ def test_model_telemetry_migrates_without_inventing_legacy_models(tmp_path):
     state = State(tmp_path)
     state.record_check("old", "Stop", "clear", 100, 1, model_called=True)
     with state.connection:
+        state.connection.execute("PRAGMA user_version = 0")
         state.connection.execute("ALTER TABLE checks DROP COLUMN model")
         state.connection.execute("ALTER TABLE checks DROP COLUMN model_source")
     state.close()
@@ -414,6 +417,7 @@ def test_legacy_reply_state_without_expiry_is_invalidated(tmp_path):
     assert identifier is not None
     state.deliver("session", ready=True, turn_id="finished")
     with state.connection:
+        state.connection.execute("PRAGMA user_version = 0")
         state.connection.execute("ALTER TABLE interactions DROP COLUMN ready_at")
     state.close()
     reopened = State(tmp_path)

@@ -14,6 +14,8 @@ from typing import Any
 from .assessment import Finding, topic_key
 from .config import Config
 
+# Increment when the initialization schema or its backfills change.
+_SCHEMA_VERSION = 1
 _TRANSCRIPT_FAILURE_THRESHOLD = 3
 
 
@@ -65,9 +67,21 @@ class State:
         descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(descriptor)
         self.connection = sqlite3.connect(path, timeout=5)
-        self.connection.row_factory = sqlite3.Row
-        self._report_cwd_cache: dict[str | None, str] | None = None
-        self.connection.create_function("canonical_cwd", 1, self._resolve_stored_cwd)
+        try:
+            self.connection.row_factory = sqlite3.Row
+            self._report_cwd_cache: dict[str | None, str] | None = None
+            self.connection.create_function("canonical_cwd", 1, self._resolve_stored_cwd)
+            self._initialize_schema()
+        except BaseException:
+            self.connection.close()
+            raise
+
+    def _schema_is_current(self) -> bool:
+        return self.connection.execute("PRAGMA user_version").fetchone()[0] >= _SCHEMA_VERSION
+
+    def _initialize_schema(self) -> None:
+        if self._schema_is_current():
+            return
         self.connection.executescript("""
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY,
@@ -173,6 +187,8 @@ class State:
             );
         """)
         with self._transaction():
+            if self._schema_is_current():
+                return
             columns = self.connection.execute("PRAGMA table_info(interactions)").fetchall()
             if not any(column["name"] == "turn_id" for column in columns):
                 self.connection.execute(
@@ -247,6 +263,7 @@ class State:
                         self.connection.execute(
                             "UPDATE notifications SET created_at = ?", (time.time(),)
                         )
+            self.connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
     def close(self) -> None:
         self.connection.close()

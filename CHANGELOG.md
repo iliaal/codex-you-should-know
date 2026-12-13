@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Reopen an up-to-date database without locking it for schema migrations, reducing contention when Codex sessions run hooks at the same time.
+
 ## [0.3.7] - 2026-12-12
 
 ### Fixed

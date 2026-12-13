@@ -206,6 +206,7 @@ def test_missing_reply_turn_id_clears_target_without_consuming_action(state, tur
 def test_interaction_without_stored_turn_id_is_migrated_and_cannot_consume_reply(state):
     identifier = state.save("session", finding(), 100)
     with state.connection:
+        state.connection.execute("PRAGMA user_version = 0")
         state.connection.execute("DROP TABLE reminders")
         state.connection.execute("DROP TABLE interactions")
         state.connection.execute(
@@ -237,6 +238,7 @@ def test_migration_keeps_current_interaction_without_resurfacing_other_notes(sta
     active = state.save("session", finding("active"), 103, notify=True)
     state.deliver("session", ready=ready, turn_id="legacy-turn")
     with state.connection:
+        state.connection.execute("PRAGMA user_version = 0")
         state.connection.execute("DROP TABLE reminders")
     migrated = State(state.directory)
     try:
@@ -370,6 +372,7 @@ def test_reminder_migration_preserves_delivery_order_and_defaults_to_summary(sta
     second = state.save("session", finding("second"), 100, notify=True)
     state.deliver("session", ready=True, turn_id="second-turn")
     with state.connection:
+        state.connection.execute("PRAGMA user_version = 0")
         state.connection.execute("ALTER TABLE reminders RENAME TO reminders_current")
         state.connection.execute(
             "CREATE TABLE reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, "

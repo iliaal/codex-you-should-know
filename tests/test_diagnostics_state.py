@@ -293,6 +293,7 @@ def test_legacy_checks_gain_nullable_links_without_invented_associations(state):
     state.publish_candidate(candidate, 101)
     state.record_check("s", "Stop", "finding", 101, 1)
     with state.connection:
+        state.connection.execute("PRAGMA user_version = 0")
         state.connection.execute("ALTER TABLE checks DROP COLUMN candidate_id")
         state.connection.execute("ALTER TABLE checks DROP COLUMN note_id")
     reopened = State(state.directory)

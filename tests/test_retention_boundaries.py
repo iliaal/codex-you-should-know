@@ -99,6 +99,7 @@ def test_reopening_unindexed_history_preserves_checks_and_indexes_the_cutoff(sta
     for timestamp in (CUTOFF - 1, CUTOFF, CUTOFF + 1):
         state.record_check("kept-session", "Stop", "clear", timestamp, 0)
     with state.connection:
+        state.connection.execute("PRAGMA user_version = 0")
         state.connection.execute("DROP INDEX IF EXISTS checks_created_at")
     before = [tuple(row) for row in state.connection.execute("SELECT * FROM checks ORDER BY id")]
 
