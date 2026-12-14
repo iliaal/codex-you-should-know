@@ -68,3 +68,25 @@ def test_synchronous_hooks_skip_review_only_imports(tmp_path, command, event):
     # The prompt hook checks the parent process, which uses ctypes on macOS.
     expected = ["ctypes"] if sys.platform == "darwin" and command == "hook" else []
     assert loaded(tmp_path, command, event) == expected
+
+
+@pytest.mark.parametrize(
+    ("event_name", "expected"),
+    [
+        # Under the default cadence, the first PostToolUse check stops before any review.
+        ("PostToolUse", []),
+        # With default settings, Stop goes on to read the transcript and loads the backend.
+        ("Stop", ["you_should_know.backend"]),
+    ],
+)
+def test_review_hook_loads_backend_only_past_cadence(tmp_path, event_name, expected):
+    event = {
+        "session_id": "s",
+        "hook_event_name": event_name,
+        "cwd": "/",
+        "turn_id": "t",
+        "transcript_path": str(tmp_path / "missing.jsonl"),
+    }
+    # The review hook checks the parent process, which uses ctypes on macOS.
+    host = ["ctypes"] if sys.platform == "darwin" else []
+    assert loaded(tmp_path, "hook", event) == sorted(expected + host)

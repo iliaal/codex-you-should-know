@@ -5,6 +5,7 @@
 ### Performance
 
 - Check the current note ID first when suppressing a repeated topic, keeping the full scan for older IDs and misses. A synthetic local check for the last of 2,000 notes took 1.32 ms instead of 2.46 ms on AMD EPYC 9V74 Linux x86-64 (Python 3.12.16, stubbed reviewer). Deduplication decisions are unchanged.
+- Load the reviewer backend in the review hook only after a check passes the enabled, mute, `final_check` and cadence and cooldown skips, which end most PostToolUse checks by default. On Linux x86-64 (Intel Xeon @ 2.30GHz, Python 3.13.18), the per-tool review hook took 57.08 ms instead of 64.49 ms when cadence skipped the check (medians of 600 interleaved runs each).
 
 ## [0.3.8] - 2026-12-13
 
