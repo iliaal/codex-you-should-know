@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -366,6 +365,8 @@ def _read(
     malformed completed records, and unsupported formats raise TranscriptError.
     An incomplete trailing record is tolerated while Codex appends to its rollout.
     """
+    import hashlib
+
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 256:
         raise ValueError("max_chars must be an integer of at least 256")
     if expected_checkpoint is not None and checkpoint is None:

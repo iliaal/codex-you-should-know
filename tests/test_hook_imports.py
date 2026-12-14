@@ -8,8 +8,17 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/you_should_know.py"
-# A review, `shortcuts` or a macOS host check needs these; quiet notify and prompt hooks do not.
-DEFERRED = ("you_should_know.backend", "you_should_know.shortcuts", "ctypes")
+# A review, retention cleanup, `shortcuts`, a macOS host check or a config file needs these;
+# quiet notify and prompt hooks do not.
+DEFERRED = (
+    "you_should_know.backend",
+    "you_should_know.shortcuts",
+    "ctypes",
+    "you_should_know.assessment",
+    "difflib",
+    "hashlib",
+    "tomllib",
+)
 PROBE = (
     "import runpy, sys\n"
     "names, sys.argv = sys.argv[3:], sys.argv[1:3]\n"
@@ -75,8 +84,12 @@ def test_synchronous_hooks_skip_review_only_imports(tmp_path, command, event):
     [
         # Under the default cadence, the first PostToolUse check stops before any review.
         ("PostToolUse", []),
-        # With default settings, Stop goes on to read the transcript and loads the backend.
-        ("Stop", ["you_should_know.backend"]),
+        # With default settings, Stop goes on to read the transcript and loads the backend
+        # and the assessment helpers.
+        (
+            "Stop",
+            ["difflib", "hashlib", "you_should_know.assessment", "you_should_know.backend"],
+        ),
     ],
 )
 def test_review_hook_loads_backend_only_past_cadence(tmp_path, event_name, expected):
