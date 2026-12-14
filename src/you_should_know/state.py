@@ -801,6 +801,16 @@ class State:
             cache[cwd] = _stored_cwd(cwd)
         return cache[cwd]
 
+    @contextlib.contextmanager
+    def _cached_report_directories(self) -> Generator[None]:
+        # Share resolutions only within one report; symlinks can change between reads.
+        previous_cache = self._report_cwd_cache
+        self._report_cwd_cache = {}
+        try:
+            yield
+        finally:
+            self._report_cwd_cache = previous_cache
+
     @staticmethod
     def _cwd_filter(cwd: str | None) -> tuple[str, tuple[str, ...]]:
         if cwd is None:
@@ -814,26 +824,33 @@ class State:
     def notes(self, all_notes: bool = False, cwd: str | None = None) -> list[dict[str, Any]]:
         scope, params = self._cwd_filter(cwd)
         condition = "" if all_notes else "AND notes.status = 'new'"
-        rows = self.connection.execute(
-            "SELECT notes.*, sessions.cwd FROM notes LEFT JOIN sessions USING (session_id) "
-            f"WHERE {scope} {condition} ORDER BY notes.created_at DESC, notes.id DESC LIMIT 100",
-            params,
-        ).fetchall()
-        return [{**self._decode(row), "cwd": _stored_cwd(row["cwd"])} for row in rows]
+        with self._cached_report_directories():
+            rows = self.connection.execute(
+                "SELECT notes.*, sessions.cwd FROM notes LEFT JOIN sessions USING (session_id) "
+                f"WHERE {scope} {condition} "
+                "ORDER BY notes.created_at DESC, notes.id DESC LIMIT 100",
+                params,
+            ).fetchall()
+            return [
+                {**self._decode(row), "cwd": self._resolve_stored_cwd(row["cwd"])} for row in rows
+            ]
 
     def candidates(
         self, cwd: str | None = None, *, all_candidates: bool = False
     ) -> list[dict[str, Any]]:
         scope, params = self._cwd_filter(cwd)
         condition = "" if all_candidates else "AND candidates.status = 'pending'"
-        rows = self.connection.execute(
-            "SELECT candidates.id, candidates.session_id, candidates.status, candidates.reason, "
-            "candidates.topic, candidates.summary, candidates.created_at, candidates.touched_at, "
-            "sessions.cwd FROM candidates LEFT JOIN sessions USING (session_id) "
-            f"WHERE {scope} {condition} ORDER BY candidates.created_at DESC, candidates.id DESC",
-            params,
-        )
-        return [{**dict(row), "cwd": _stored_cwd(row["cwd"])} for row in rows]
+        with self._cached_report_directories():
+            rows = self.connection.execute(
+                "SELECT candidates.id, candidates.session_id, candidates.status, "
+                "candidates.reason, candidates.topic, candidates.summary, "
+                "candidates.created_at, candidates.touched_at, "
+                "sessions.cwd FROM candidates LEFT JOIN sessions USING (session_id) "
+                f"WHERE {scope} {condition} "
+                "ORDER BY candidates.created_at DESC, candidates.id DESC",
+                params,
+            )
+            return [{**dict(row), "cwd": self._resolve_stored_cwd(row["cwd"])} for row in rows]
 
     def _hydrate_checks(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
         # Resolve repeated directories once per list, without retaining stale filesystem state.
@@ -927,14 +944,8 @@ class State:
         if cwd is None:
             return self._diagnostics(cwd, limit=limit, include_skipped=include_skipped)
 
-        # The scoped queries revisit sessions and project mutes. Share filesystem
-        # resolutions for this report only; the next report must see symlink changes.
-        previous_cache = self._report_cwd_cache
-        self._report_cwd_cache = {}
-        try:
+        with self._cached_report_directories():
             return self._diagnostics(cwd, limit=limit, include_skipped=include_skipped)
-        finally:
-            self._report_cwd_cache = previous_cache
 
     def _diagnostics(self, cwd: str | None, *, limit: int, include_skipped: bool) -> dict[str, Any]:
         scope, params = self._cwd_filter(cwd)
