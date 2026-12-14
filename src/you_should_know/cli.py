@@ -76,8 +76,6 @@ def check(
     model: str | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    from . import backend
-
     started = time.monotonic()
     deadline = started + config.timeout_seconds
     session = state.observe(session_id, event == "PostToolUse")
@@ -217,7 +215,7 @@ def check(
         reason = "reviewer rate limit backoff"
         return hold(candidate, reason) if candidate else outcome("skipped", reason)
 
-    def request_review(prompt: str, schema: Path, remaining: float) -> backend.ReviewResponse:
+    def request_review(prompt: str, schema: Path, remaining: float) -> "backend.ReviewResponse":
         nonlocal model_called, response, usage
         model_called = True
         usage = {}
@@ -228,7 +226,7 @@ def check(
 
     def review_finding(
         prompt: str, remaining: float, suppressed: list[dict]
-    ) -> tuple[Finding | None, backend.ReviewResponse]:
+    ) -> tuple[Finding | None, "backend.ReviewResponse"]:
         result = request_review(prompt, SCHEMA, remaining)
         finding = parse_finding(
             result,
@@ -251,6 +249,10 @@ def check(
         if not budget():
             return outcome("skipped", "budget exhausted")
         return outcome("skipped", "cadence or cooldown")
+    # With the default cadence, most PostToolUse checks stop above; only a review needs
+    # the reviewer backend.
+    from . import backend
+
     wait = max(0, deadline - time.monotonic()) if event == "Stop" and not force else 0
     with review_lock(state.directory, session_id, wait) as acquired:
         if not acquired:
