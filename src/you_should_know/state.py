@@ -64,13 +64,13 @@ class Session:
 
 
 class State:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, timeout: float = 5):
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.directory = directory
         path = directory / "state.sqlite3"
         descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(descriptor)
-        self.connection = sqlite3.connect(path, timeout=5)
+        self.connection = sqlite3.connect(path, timeout=timeout)
         try:
             self.connection.row_factory = sqlite3.Row
             self._report_cwd_cache: dict[str | None, str] | None = None
@@ -1006,11 +1006,16 @@ class State:
                 "UserPromptSubmit",
             } - events.keys()
             for event in sorted(missing):
+                detail = (
+                    "empty notification polls leave no record"
+                    if event == "PostToolUse:notify"
+                    else f"the {event} hook may be untrusted or has not run yet"
+                )
                 warnings.append(
                     {
                         "session_id": session_id,
                         "message": f"{', '.join(sorted(events))} seen, {event} never seen: "
-                        f"the {event} hook may be untrusted or has not run yet",
+                        f"{detail}",
                     }
                 )
         return {

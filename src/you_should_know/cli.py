@@ -837,11 +837,11 @@ def main(argv: list[str] | None = None) -> int:
             if not (directory / "state.sqlite3").exists():
                 print("{}")
                 return 0
-            state = State(directory)
-            state.hook_seen(event["session_id"], "PostToolUse:notify", event.get("cwd", ""))
+            state = State(directory, timeout=0)
             if not state.has_notifications(event["session_id"]):
                 print("{}")
                 return 0
+            state.hook_seen(event["session_id"], "PostToolUse:notify", event.get("cwd", ""))
         if event and noninteractive_host():
             print("{}")
             return 0
@@ -934,6 +934,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(output, ensure_ascii=False, indent=None if is_hook else 2))
         return 1 if not is_hook and output.get("status") == "error" else 0
     except (OSError, ValueError, sqlite3.Error, ConfigError) as error:
+        if (
+            args.command == "notify"
+            and isinstance(error, sqlite3.OperationalError)
+            and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
+        ):
+            # Delivery is transactional. The next notify or Stop can drain the queue.
+            print("{}")
+            return 0
         message = str(error)[:500]
         if is_hook:
             if isinstance(error, ConfigError) and event:
