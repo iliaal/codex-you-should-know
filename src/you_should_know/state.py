@@ -20,6 +20,13 @@ _SCHEMA_VERSION = 1
 _TRANSCRIPT_FAILURE_THRESHOLD = 3
 
 
+def _normalized_topic(topic: str) -> str:
+    # Importing assessment loads difflib; hooks that never compare topics skip both.
+    from .assessment import topic_key
+
+    return topic_key(topic).casefold()
+
+
 def _topic_id(normalized: str) -> str:
     import hashlib
 
@@ -382,25 +389,21 @@ class State:
         return [self._decode(row) for row in rows]
 
     def known_topics(self) -> list[str]:
-        from .assessment import topic_key
-
         rows = self.connection.execute(
             "SELECT topic FROM notes WHERE status IN ('known', 'dismissed') "
             "ORDER BY touched_at DESC, created_at DESC"
         )
-        return list(dict.fromkeys(topic_key(row["topic"]).casefold() for row in rows))
+        return list(dict.fromkeys(_normalized_topic(row["topic"]) for row in rows))
 
     def has_topic(self, topic: str) -> bool:
-        from .assessment import topic_key
-
-        normalized = topic_key(topic).casefold()
+        normalized = _normalized_topic(topic)
         key = _topic_id(normalized)
         row = self.connection.execute("SELECT topic FROM notes WHERE id = ?", (key,)).fetchone()
-        if row and topic_key(row["topic"]).casefold() == normalized:
+        if row and _normalized_topic(row["topic"]) == normalized:
             return True
         # Older note IDs do not necessarily use the current normalization.
         return any(
-            topic_key(row["topic"]).casefold() == normalized
+            _normalized_topic(row["topic"]) == normalized
             for row in self.connection.execute("SELECT topic FROM notes")
         )
 
@@ -618,12 +621,10 @@ class State:
             return self._save(session_id, finding, now, notify)
 
     def _save(self, session_id: str, finding: "Finding", now: float, notify: bool) -> str | None:
-        from .assessment import topic_key
-
-        normalized = topic_key(finding.topic).casefold()
+        normalized = _normalized_topic(finding.topic)
         key = _topic_id(normalized)
         for row in self.connection.execute("SELECT id, topic FROM notes"):
-            if topic_key(row["topic"]).casefold() == normalized:
+            if _normalized_topic(row["topic"]) == normalized:
                 self.connection.execute(
                     "UPDATE notes SET touched_at = ? WHERE id = ?", (now, row["id"])
                 )

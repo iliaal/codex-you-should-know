@@ -79,6 +79,19 @@ def test_synchronous_hooks_skip_review_only_imports(tmp_path, command, event):
     assert loaded(tmp_path, command, event) == expected
 
 
+def test_notify_loads_tomllib_for_a_config_file(tmp_path):
+    subprocess.run(
+        [sys.executable, "-I", str(SCRIPT), "status"],
+        env={**os.environ, "YSK_DATA_DIR": str(tmp_path / "data")},
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    (tmp_path / "data/config.toml").write_text("enabled = true\n")
+    event = {"session_id": "s", "hook_event_name": "PostToolUse", "cwd": "/"}
+    assert loaded(tmp_path, "notify", event) == ["tomllib"]
+
+
 @pytest.mark.parametrize(
     ("event_name", "expected"),
     [
