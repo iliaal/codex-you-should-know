@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-14
+
 ### Fixed
 
 - Skip database writes on empty notification polls. If SQLite is busy, the display hook leaves queued notes for the next poll or turn end instead of blocking the tool and showing a lock warning.
@@ -15,6 +17,8 @@
   paths across calls. Listing a project with 100 returned notes and 1,200
   candidates using `notes --all --cwd` took 72.56 ms instead of 179.16 ms on
   AMD EPYC 9V74 Linux x86-64 (Python 3.12.16). JSON output is unchanged.
+
+Exit Codex sessions using the plugin before updating. Start a new session afterward and review and trust any hooks marked modified in `/hooks`.
 
 ## [0.3.8] - 2026-12-13
 
@@ -288,7 +292,8 @@ Initial public version.
 - Added persistent notes, known and dismissed topic tracking, configurable review cadence, and manual checks through a bundled skill and CLI.
 - Named the review hooks in Codex's trust interface.
 
-[Unreleased]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.8...HEAD
+[Unreleased]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.9...HEAD
+[0.3.9]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.5...v0.3.6
