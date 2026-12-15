@@ -1,6 +1,5 @@
 import errno
 import os
-import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
 
@@ -52,6 +51,8 @@ def load_config(directory: Path) -> Config:
             path.lstat()
         except FileNotFoundError:
             return Config()
+        import tomllib
+
         with path.open("rb") as file:
             data = tomllib.load(file)
     except (OSError, ValueError, RecursionError) as error:

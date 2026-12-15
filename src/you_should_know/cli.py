@@ -1,5 +1,6 @@
+from __future__ import annotations
+
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -9,19 +10,8 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .assessment import (
-    AssessmentError,
-    Finding,
-    MissingEvidenceQuote,
-    evidence_diagnostics,
-    parse_confirmation,
-    parse_finding,
-    prepare_confirmation_prompt,
-    prepare_prompt,
-    rejected_response_diagnostics,
-)
 from .config import Config, ConfigError, data_directory, load_config
 from .host import noninteractive_host
 from .state import Session, State, review_lock
@@ -33,11 +23,16 @@ from .transcript import (
     read_snapshot,
 )
 
+if TYPE_CHECKING:
+    from .assessment import Finding
+
 SCHEMA = Path(__file__).resolve().parents[2] / "resources" / "finding.schema.json"
 CONFIRMATION_SCHEMA = SCHEMA.with_name("confirmation.schema.json")
 
 
 def _assessment_diagnostics(response: object, transcript: str, reason: str) -> dict[str, Any]:
+    from .assessment import evidence_diagnostics, rejected_response_diagnostics
+
     diagnostics = {"rejected_response": rejected_response_diagnostics(response)}
     rejected = evidence_diagnostics(response, transcript, reason)
     if rejected is not None:
@@ -215,7 +210,7 @@ def check(
         reason = "reviewer rate limit backoff"
         return hold(candidate, reason) if candidate else outcome("skipped", reason)
 
-    def request_review(prompt: str, schema: Path, remaining: float) -> "backend.ReviewResponse":
+    def request_review(prompt: str, schema: Path, remaining: float) -> backend.ReviewResponse:
         nonlocal model_called, response, usage
         model_called = True
         usage = {}
@@ -226,7 +221,7 @@ def check(
 
     def review_finding(
         prompt: str, remaining: float, suppressed: list[dict]
-    ) -> tuple[Finding | None, "backend.ReviewResponse"]:
+    ) -> tuple[Finding | None, backend.ReviewResponse]:
         result = request_review(prompt, SCHEMA, remaining)
         finding = parse_finding(
             result,
@@ -250,8 +245,19 @@ def check(
             return outcome("skipped", "budget exhausted")
         return outcome("skipped", "cadence or cooldown")
     # With the default cadence, most PostToolUse checks stop above; only a review needs
-    # the reviewer backend.
+    # the reviewer backend, the assessment helpers and hashlib.
+    import hashlib
+
     from . import backend
+    from .assessment import (
+        AssessmentError,
+        Finding,
+        MissingEvidenceQuote,
+        parse_confirmation,
+        parse_finding,
+        prepare_confirmation_prompt,
+        prepare_prompt,
+    )
 
     wait = max(0, deadline - time.monotonic()) if event == "Stop" and not force else 0
     with review_lock(state.directory, session_id, wait) as acquired:

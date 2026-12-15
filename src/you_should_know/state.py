@@ -1,7 +1,6 @@
 import contextlib
 import errno
 import fcntl
-import hashlib
 import json
 import os
 import sqlite3
@@ -9,17 +8,28 @@ import time
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .assessment import Finding, topic_key
 from .config import Config
+
+if TYPE_CHECKING:
+    from .assessment import Finding
 
 # Increment when the initialization schema or its backfills change.
 _SCHEMA_VERSION = 1
 _TRANSCRIPT_FAILURE_THRESHOLD = 3
 
 
+def _normalized_topic(topic: str) -> str:
+    # Importing assessment loads difflib; hooks that never compare topics skip both.
+    from .assessment import topic_key
+
+    return topic_key(topic).casefold()
+
+
 def _topic_id(normalized: str) -> str:
+    import hashlib
+
     return hashlib.sha256(normalized.encode()).hexdigest()[:12]
 
 
@@ -383,17 +393,17 @@ class State:
             "SELECT topic FROM notes WHERE status IN ('known', 'dismissed') "
             "ORDER BY touched_at DESC, created_at DESC"
         )
-        return list(dict.fromkeys(topic_key(row["topic"]).casefold() for row in rows))
+        return list(dict.fromkeys(_normalized_topic(row["topic"]) for row in rows))
 
     def has_topic(self, topic: str) -> bool:
-        normalized = topic_key(topic).casefold()
+        normalized = _normalized_topic(topic)
         key = _topic_id(normalized)
         row = self.connection.execute("SELECT topic FROM notes WHERE id = ?", (key,)).fetchone()
-        if row and topic_key(row["topic"]).casefold() == normalized:
+        if row and _normalized_topic(row["topic"]) == normalized:
             return True
         # Older note IDs do not necessarily use the current normalization.
         return any(
-            topic_key(row["topic"]).casefold() == normalized
+            _normalized_topic(row["topic"]) == normalized
             for row in self.connection.execute("SELECT topic FROM notes")
         )
 
@@ -435,7 +445,7 @@ class State:
     def candidate(
         self,
         session_id: str,
-        finding: Finding,
+        finding: "Finding",
         now: float,
         transcript: str,
         offset: int,
@@ -605,16 +615,16 @@ class State:
             yield
 
     def save(
-        self, session_id: str, finding: Finding, now: float, notify: bool = False
+        self, session_id: str, finding: "Finding", now: float, notify: bool = False
     ) -> str | None:
         with self._transaction():
             return self._save(session_id, finding, now, notify)
 
-    def _save(self, session_id: str, finding: Finding, now: float, notify: bool) -> str | None:
-        normalized = topic_key(finding.topic).casefold()
+    def _save(self, session_id: str, finding: "Finding", now: float, notify: bool) -> str | None:
+        normalized = _normalized_topic(finding.topic)
         key = _topic_id(normalized)
         for row in self.connection.execute("SELECT id, topic FROM notes"):
-            if topic_key(row["topic"]).casefold() == normalized:
+            if _normalized_topic(row["topic"]) == normalized:
                 self.connection.execute(
                     "UPDATE notes SET touched_at = ? WHERE id = ?", (now, row["id"])
                 )
@@ -648,6 +658,8 @@ class State:
             ).fetchone()
             if row is None:
                 return None
+            from .assessment import Finding
+
             finding = Finding(
                 row["topic"], row["summary"], row["explanation"], json.loads(row["evidence"])
             )
@@ -1089,6 +1101,8 @@ class State:
         }
 
     def prune(self, retention_days: int, now: float) -> dict[str, int]:
+        import hashlib
+
         cutoff = now - retention_days * 86_400
         removed: dict[str, int] = {}
         with _prune_guard(self.directory, exclusive=True) as acquired:
@@ -1190,6 +1204,8 @@ def _prune_guard(
 
 @contextlib.contextmanager
 def review_lock(directory: Path, session_id: str, wait_seconds: float = 0) -> Generator[bool]:
+    import hashlib
+
     deadline = time.monotonic() + wait_seconds
     with _prune_guard(directory, deadline=deadline) as acquired:
         if not acquired:
