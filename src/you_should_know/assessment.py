@@ -1,7 +1,7 @@
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
 from difflib import SequenceMatcher
+from typing import NamedTuple
 
 from .transcript import _FINAL_ASSISTANT, _TRUNCATED, _clip, frame, source_blocks
 
@@ -14,8 +14,7 @@ class MissingEvidenceQuote(AssessmentError):
     pass
 
 
-@dataclass(frozen=True)
-class Finding:
+class Finding(NamedTuple):
     topic: str
     summary: str
     explanation: str

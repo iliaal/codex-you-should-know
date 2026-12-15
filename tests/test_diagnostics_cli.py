@@ -1,7 +1,6 @@
 import json
 import sqlite3
 import time
-from dataclasses import replace
 
 import pytest
 from review_responses import clear_response
@@ -56,7 +55,7 @@ def response(finding, **flags):
     return {
         "no_finding": None,
         "finding": {
-            **finding.__dict__,
+            **finding._asdict(),
             "agent_still_working": False,
             "assistant_claim": False,
             **flags,
@@ -108,7 +107,7 @@ def test_status_large_history_respects_sqlite_bind_limit(
     now = time.time()
     links = []
     for i in range(9):
-        candidate = state.candidate("s", replace(finding, topic=f"topic {i}"), now, "fixture", 0)
+        candidate = state.candidate("s", finding._replace(topic=f"topic {i}"), now, "fixture", 0)
         note = state.publish_candidate(candidate, now)
         assert note is not None
         links.append((candidate, note))
@@ -160,9 +159,9 @@ def test_notes_lists_pending_candidates_separately_from_confirmed_notes(
     project = tmp_path / "project"
     state.hook_seen("s", "Stop", str(project))
     pending = state.candidate("s", finding, time.time(), "private transcript", 18)
-    withdrawn = state.candidate("s", replace(finding, topic="withdrawn"), time.time(), "secret", 6)
+    withdrawn = state.candidate("s", finding._replace(topic="withdrawn"), time.time(), "secret", 6)
     state.resolve_candidate(withdrawn, "withdrawn", "already resolved", time.time())
-    note = state.save("s", replace(finding, topic="published"), time.time())
+    note = state.save("s", finding._replace(topic="published"), time.time())
     assert cli.main(["notes", "--cwd", str(project)]) == 0
     result = json.loads(capsys.readouterr().out)
     assert [row["id"] for row in result["notes"]] == [note]
@@ -190,14 +189,14 @@ def test_notes_all_includes_candidate_history_and_disposed_notes(state, finding,
     state.mark(note, "known")
     suppressed = state.candidate(
         "s",
-        replace(finding, topic="suppressed"),
+        finding._replace(topic="suppressed"),
         time.time(),
         "secret",
         6,
         status="suppressed",
         reason="still working",
     )
-    withdrawn = state.candidate("s", replace(finding, topic="withdrawn"), time.time(), "secret", 6)
+    withdrawn = state.candidate("s", finding._replace(topic="withdrawn"), time.time(), "secret", 6)
     state.resolve_candidate(withdrawn, "withdrawn", "fixed", time.time())
     assert cli.main(["notes", "--all"]) == 0
     result = json.loads(capsys.readouterr().out)
@@ -327,7 +326,7 @@ def test_deferred_confirmation_history_keeps_the_pending_candidate(
     state, finding, transcript, monkeypatch
 ):
     monkeypatch.setattr(backend, "review", lambda *a, **k: response(finding))
-    config = replace(Config(), every_n_tools=1, final_check=False)
+    config = Config()._replace(every_n_tools=1, final_check=False)
     initial = cli.check(state, config, "s", transcript, "PostToolUse")
     assert initial["status"] == "pending"
     result = cli.check(state, config, "s", transcript, "Stop")

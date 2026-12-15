@@ -1,6 +1,5 @@
 import io
 import json
-from dataclasses import replace
 
 import pytest
 from review_responses import clear_response
@@ -114,7 +113,7 @@ def test_retry_does_not_outlive_check_deadline(state, tmp_path, monkeypatch):
     monkeypatch.setattr(cli.time, "monotonic", lambda: now[0])
     sleeps = []
     monkeypatch.setattr(cli.time, "sleep", sleeps.append)
-    result = cli.check(state, replace(Config(), timeout_seconds=1), "s", path, "Stop")
+    result = cli.check(state, Config()._replace(timeout_seconds=1), "s", path, "Stop")
     assert result["status"] == "transcript_unavailable"
     assert sleeps == []
     assert state.session("s").attempts == 0
@@ -164,7 +163,7 @@ def test_successful_slow_read_cannot_start_model_after_deadline(
 
     monkeypatch.setattr(cli, reader, slow_read)
     monkeypatch.setattr(cli.time, "monotonic", lambda: now[0])
-    result = cli.check(state, replace(Config(), timeout_seconds=1), "s", path, "Stop")
+    result = cli.check(state, Config()._replace(timeout_seconds=1), "s", path, "Stop")
     assert result["status"] == ("skipped" if phase == "review" else "pending")
     assert result["reason"] == "check time limit reached"
     assert state.session("s").attempts == 0

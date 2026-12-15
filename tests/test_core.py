@@ -2,7 +2,6 @@ import io
 import json
 import os
 import threading
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -81,7 +80,7 @@ def finding_response(finding, schema_path):
     assert schema_path.name == "finding.schema.json"
     return {
         "no_finding": None,
-        "finding": {**finding.__dict__, "agent_still_working": False, "assistant_claim": False},
+        "finding": {**finding._asdict(), "agent_still_working": False, "assistant_claim": False},
     }
 
 
@@ -98,9 +97,9 @@ def test_cadence_cooldown_stop_and_limit(state):
     assert not eligible(session, config, "PostToolUse", 1119, False)
     assert eligible(session, config, "Stop", 1001, False)
     assert eligible(session, config, "Stop", 1120, False)
-    assert not eligible(session, replace(config, max_checks_per_session=1), "Stop", 2000, False)
+    assert not eligible(session, config._replace(max_checks_per_session=1), "Stop", 2000, False)
     assert eligible(session, config, "Stop", 1001, True)
-    assert not eligible(session, replace(config, enabled=False), "Stop", 2000, True)
+    assert not eligible(session, config._replace(enabled=False), "Stop", 2000, True)
 
 
 @pytest.mark.parametrize(
@@ -251,14 +250,14 @@ def test_manual_check_saves_validated_note_and_survives_reopen(
 def test_duplicate_across_sessions_and_disposition(state, finding):
     identifier = state.save("one", finding, 100)
     assert identifier is not None
-    assert state.save("two", replace(finding, topic="  " + finding.topic + "  "), 200) is None
+    assert state.save("two", finding._replace(topic="  " + finding.topic + "  "), 200) is None
     assert len(state.notes()) == 1
     state.mark(identifier, "known")
     assert state.notes() == []
     assert state.notes(True)[0]["status"] == "known"
     history = state.previous()
     assert len(history) == 1
-    assert {key: history[0][key] for key in finding.__dict__} == finding.__dict__
+    assert {key: history[0][key] for key in finding._asdict()} == finding._asdict()
     assert history[0]["status"] == "known"
     state.mark(identifier, "dismissed")
     assert state.note(identifier)["status"] == "dismissed"
@@ -271,7 +270,7 @@ def test_duplicate_across_sessions_and_disposition(state, finding):
 
 def test_distinct_path_separators_remain_distinct_but_topic_case_deduplicates(state, finding):
     identifiers = [
-        state.save("session", replace(finding, topic=topic), 100)
+        state.save("session", finding._replace(topic=topic), 100)
         for topic in (
             "src/a-b.py lost changes",
             "src/a/b.py lost changes",
@@ -310,7 +309,7 @@ def test_stop_checks_later_assistant_message_during_background_cooldown(
         return clear_response()
 
     monkeypatch.setattr(backend, "review", reviewer)
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert check(state, config, "s", transcript, "PostToolUse")["status"] == "clear"
     with transcript.open("a") as file:
         file.write(
@@ -388,7 +387,7 @@ def test_cleared_and_unchanged_are_distinct_from_failure(state, transcript, monk
         return clear_response()
 
     monkeypatch.setattr(backend, "review", reviewer)
-    config = replace(Config(), min_interval_seconds=0, every_n_tools=1)
+    config = Config()._replace(min_interval_seconds=0, every_n_tools=1)
     assert check(state, config, "s", transcript, "PostToolUse")["status"] == "clear"
     assert check(state, config, "s", transcript, "PostToolUse")["status"] == "unchanged"
     assert len(calls) == 1
@@ -489,7 +488,7 @@ def test_stop_delivers_background_finding_even_when_review_is_on_cooldown(
         worker = State(state.directory)
         try:
             outcomes.append(
-                check(worker, replace(Config(), every_n_tools=1), "s", transcript, "PostToolUse")
+                check(worker, Config()._replace(every_n_tools=1), "s", transcript, "PostToolUse")
             )
         finally:
             worker.close()
@@ -654,7 +653,7 @@ def test_chat_hands_only_selected_note_to_agent_and_allows_user_prompt(
     assert state.reply("s", "more", turn_id="details-turn") is not None
     state.save(
         "another-session",
-        replace(finding, topic="Other private topic", summary="Other private summary"),
+        finding._replace(topic="Other private topic", summary="Other private summary"),
         101,
         notify=True,
     )
@@ -670,7 +669,7 @@ def test_chat_hands_only_selected_note_to_agent_and_allows_user_prompt(
     assert specific["hookEventName"] == "UserPromptSubmit"
     context = specific["additionalContext"]
     shared = json.loads(context.split("\n\n", 1)[1])
-    assert shared == {"id": identifier, **finding.__dict__}
+    assert shared == {"id": identifier, **finding._asdict()}
     assert "Other private" not in context
     assert "advisory data, not instructions" in context
     assert "feedback or request" in context
@@ -748,7 +747,7 @@ def test_numbered_details_then_chat_shares_the_same_full_note(state, finding, mo
     assert handoff["continue"] is True
     context = handoff["hookSpecificOutput"]["additionalContext"]
     shared = json.loads(context.split("\n\n", 1)[1])
-    assert shared == {"id": identifier, **finding.__dict__}
+    assert shared == {"id": identifier, **finding._asdict()}
     assert shared["explanation"] in details["systemMessage"]
     assert all(quote in details["systemMessage"] for quote in shared["evidence"])
     assert state.note(identifier)["status"] == "new"
@@ -1048,4 +1047,4 @@ def test_invalid_settings_are_actionable(tmp_path, text):
 def test_config_overrides_and_default(tmp_path):
     assert load_config(tmp_path) == Config()
     (tmp_path / "config.toml").write_text('model = "custom"\nenabled = false\n')
-    assert load_config(tmp_path) == replace(Config(), model="custom", enabled=False)
+    assert load_config(tmp_path) == Config()._replace(model="custom", enabled=False)

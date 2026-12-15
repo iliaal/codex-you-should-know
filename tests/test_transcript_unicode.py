@@ -1,7 +1,6 @@
 """Synthetic escaped Unicode records; no captured conversations or reviewer calls."""
 
 import json
-from dataclasses import replace
 
 import pytest
 from review_responses import clear_response
@@ -117,7 +116,7 @@ def test_surrogate_transcript_uses_normal_failure_and_recovery(tmp_path, monkeyp
     calls = []
     monkeypatch.setattr(backend, "review", lambda *a, **k: calls.append(a) or clear_response())
     monkeypatch.setattr(cli.time, "sleep", lambda _: None)
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     state = State(tmp_path / "state")
     try:
         result = cli.check(state, config, "s", path, "PostToolUse", force=force)

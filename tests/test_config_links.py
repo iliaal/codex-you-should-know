@@ -3,7 +3,6 @@
 import errno
 import io
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -132,7 +131,7 @@ def test_missing_and_readable_config_paths_remain_supported(tmp_path, shape):
         target.write_text('enabled = false\nmodel = "custom"\nmax_checks_per_hour = 5\n')
         if shape == "link":
             (directory / "config.toml").symlink_to(target)
-        expected = replace(Config(), enabled=False, model="custom", max_checks_per_hour=5)
+        expected = Config()._replace(enabled=False, model="custom", max_checks_per_hour=5)
     assert load_config(directory) == expected
 
 

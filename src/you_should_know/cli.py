@@ -8,7 +8,6 @@ import sqlite3
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -933,7 +932,7 @@ def main(argv: list[str] | None = None) -> int:
             state.prune(config.retention_days, time.time())
             output = {
                 "data_directory": str(directory),
-                "config": asdict(config),
+                "config": config._asdict(),
                 "sessions": state.status(cwd=args.cwd),
                 **state.diagnostics(cwd=args.cwd, limit=args.limit, include_skipped=args.skipped),
             }

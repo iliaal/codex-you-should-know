@@ -1,7 +1,6 @@
 import hashlib
 import json
 import os
-from dataclasses import replace
 
 import pytest
 
@@ -226,13 +225,13 @@ def test_confirmation_of_duplicate_is_recorded_without_republication(tmp_path):
 def test_budget_rolls_forward_and_preserves_explicit_lifetime_limit(tmp_path):
     state = State(tmp_path)
     state.observe("session", True)
-    config = replace(Config(), max_checks_per_hour=2)
+    config = Config()._replace(max_checks_per_hour=2)
     assert state.budget_available("session", config, 100)
     state.begin("session", 100)
     state.begin("session", 200)
     assert not state.budget_available("session", config, 300)
     assert state.budget_available("session", config, 3700)
-    assert not state.budget_available("session", replace(config, max_checks_per_session=2), 3700)
+    assert not state.budget_available("session", config._replace(max_checks_per_session=2), 3700)
     state.observe("other", True)
     assert state.budget_available("other", config, 300)
     assert state.session("session").attempts == 2

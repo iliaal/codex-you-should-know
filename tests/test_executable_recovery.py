@@ -1,7 +1,6 @@
 import json
 import sys
 import time
-from dataclasses import replace
 
 import pytest
 
@@ -55,7 +54,7 @@ def reviewer(tmp_path, monkeypatch):
 @pytest.mark.parametrize("failure", ["lookup", "launch", "format"])
 def test_unavailable_reviewer_preserves_budget_and_recovers(reviewer, monkeypatch, phase, failure):
     state, executable, transcript = reviewer
-    config = replace(Config(), every_n_tools=1, max_checks_per_session=2, max_checks_per_hour=2)
+    config = Config()._replace(every_n_tools=1, max_checks_per_session=2, max_checks_per_hour=2)
     if phase == "confirmation":
         first = cli.check(state, config, "s", transcript, "PostToolUse")
         assert first["status"] == "pending"
@@ -110,7 +109,7 @@ def test_disappearance_between_review_and_confirmation_in_one_stop(reviewer):
     executable.write_text(
         original + "Path(sys.argv[0]).rename(Path(sys.argv[0]).with_name('retired'))\n"
     )
-    config = replace(Config(), max_checks_per_session=2, max_checks_per_hour=2)
+    config = Config()._replace(max_checks_per_session=2, max_checks_per_hour=2)
     failed = cli.check(state, config, "s", transcript, "Stop")
     assert failed["status"] == "error"
     candidate = state.pending_candidate("s")
@@ -132,7 +131,7 @@ def test_disappearance_between_review_and_confirmation_in_one_stop(reviewer):
 def test_started_reviewer_failure_still_consumes_budget(reviewer):
     state, executable, transcript = reviewer
     executable.write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
-    config = replace(Config(), max_checks_per_session=1, max_checks_per_hour=1)
+    config = Config()._replace(max_checks_per_session=1, max_checks_per_hour=1)
     result = cli.check(state, config, "s", transcript, "Stop")
     assert result["status"] == "error"
     assert state.session("s").attempts == 1
@@ -153,11 +152,11 @@ def test_cancelling_attempt_preserves_other_calls_and_retry_cooldown(reviewer):
     state.cancel_attempt("s", second)
     assert state.session("s").attempts == 1
     assert state.session("other").attempts == 1
-    assert not state.budget_available("s", replace(Config(), max_checks_per_hour=1), 1001)
+    assert not state.budget_available("s", Config()._replace(max_checks_per_hour=1), 1001)
     state.cancel_attempt("s", first)
     assert state.session("s").attempts == 0
-    assert state.budget_available("s", replace(Config(), max_checks_per_hour=1), 1001)
+    assert state.budget_available("s", Config()._replace(max_checks_per_hour=1), 1001)
     state.observe("s", True)
-    config = replace(Config(), every_n_tools=1, min_interval_seconds=120)
+    config = Config()._replace(every_n_tools=1, min_interval_seconds=120)
     assert not cli.eligible(state.session("s"), config, "PostToolUse", 1119, False)
     assert cli.eligible(state.session("s"), config, "PostToolUse", 1120, False)

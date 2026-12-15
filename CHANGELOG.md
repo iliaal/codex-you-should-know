@@ -5,6 +5,7 @@
 ### Performance
 
 - Load `hashlib`, `tomllib` and the assessment helpers (with `difflib`) only when a hook needs them, so `notify` polls and prompt hooks without an active note skip them. On Linux x86-64 (Intel Xeon, Python 3.13.5), a `notify` poll with no queued note took 48.58 ms instead of 56.31 ms (medians of 600 interleaved runs), and a prompt hook with no active note took 50.67 ms instead of 60.12 ms (400 runs). In a 19-call hook sequence, output and stored rows matched the previous release (timestamps excluded).
+- Define `Config`, `Finding` and `Session` as named tuples instead of dataclasses, so hooks no longer load `dataclasses` and `inspect`. On Linux x86-64 (Intel Xeon @ 2.10GHz, Python 3.13.18), the per-tool review hook took 58.80 ms instead of 72.20 ms when cadence skipped the check, and a `notify` poll with no queued note took 54.43 ms instead of 67.42 ms (medians of 600 interleaved runs each).
 
 ## [0.3.9] - 2026-12-14
 

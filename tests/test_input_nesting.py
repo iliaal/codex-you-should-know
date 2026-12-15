@@ -5,7 +5,6 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import replace
 
 import pytest
 from review_responses import clear_response
@@ -201,7 +200,7 @@ def test_nested_transcript_retries_then_recovers_without_spending_budget(
     monkeypatch.setattr(backend, "review", reviewer)
     state = State(tmp_path / "state")
     try:
-        config = replace(Config(), every_n_tools=1)
+        config = Config()._replace(every_n_tools=1)
         result = cli.check(state, config, "s", path, "PostToolUse")
         assert result["status"] == "transcript_unavailable"
         assert sleeps == [0.1]
@@ -308,7 +307,7 @@ def test_nested_transcript_cannot_publish_candidate(tmp_path, monkeypatch, kind,
     monkeypatch.setattr(backend, "review", reviewer)
     state = State(tmp_path / "state")
     try:
-        config = replace(Config(), every_n_tools=1)
+        config = Config()._replace(every_n_tools=1)
         assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "pending"
         candidate = state.pending_candidate("s")
         assert candidate is not None
