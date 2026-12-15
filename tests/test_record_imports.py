@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from you_should_know.cli import parse_arguments, parser
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/you_should_know.py"
 # Every hook starts a new interpreter; dataclasses alone pulls in inspect, ast and dis.
@@ -81,3 +83,8 @@ def test_hooks_do_not_import_dataclasses(tmp_path, command, event_name):
         check=True,
     )
     assert last_line(completed) == ""
+
+
+@pytest.mark.parametrize("command", ["hook", "notify"])
+def test_bare_hook_commands_parse_as_argparse_does(command):
+    assert parse_arguments([command]) == parser().parse_args([command])
