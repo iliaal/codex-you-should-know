@@ -9,6 +9,10 @@
 
 ### Performance
 
+- Resolve repeated saved working directories once when selecting sessions for
+  `status --cwd`. On Linux x86-64 (Python 3.12.16), a report from 1,800 sessions
+  across 12 projects took 71.09 ms instead of 104.82 ms (15 paired runs).
+  The report is unchanged, and symlink changes still take effect on the next call.
 - Load `hashlib`, `tomllib` and the assessment helpers (with `difflib`) only when a hook needs them, so `notify` polls and prompt hooks without an active note skip them. On Linux x86-64 (Intel Xeon, Python 3.13.5), a `notify` poll with no queued note took 48.58 ms instead of 56.31 ms (medians of 600 interleaved runs), and a prompt hook with no active note took 50.67 ms instead of 60.12 ms (400 runs). In a 19-call hook sequence, output and stored rows matched the previous release (timestamps excluded).
 
 ## [0.3.9] - 2026-12-14
