@@ -6,9 +6,8 @@ import os
 import sqlite3
 import time
 from collections.abc import Generator
-from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .config import Config
 
@@ -56,8 +55,7 @@ def _stored_cwd(cwd: str | None) -> str:
         return ""
 
 
-@dataclass(frozen=True)
-class Session:
+class Session(NamedTuple):
     session_id: str
     events: int
     checked_events: int

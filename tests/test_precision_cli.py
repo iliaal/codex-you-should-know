@@ -1,7 +1,6 @@
 import io
 import json
 import sqlite3
-from dataclasses import replace
 
 import pytest
 from review_responses import clear_response
@@ -58,7 +57,7 @@ def response(finding, **flags):
     return {
         "no_finding": None,
         "finding": {
-            **finding.__dict__,
+            **finding._asdict(),
             "agent_still_working": False,
             "assistant_claim": False,
             **flags,
@@ -74,7 +73,7 @@ def hook(monkeypatch, capsys, event, command="hook"):
 
 def test_unchanged_transcript_does_not_spend_an_attempt(state, transcript, monkeypatch):
     monkeypatch.setattr(backend, "review", lambda *a, **k: clear_response())
-    config = replace(Config(), every_n_tools=1, min_interval_seconds=0)
+    config = Config()._replace(every_n_tools=1, min_interval_seconds=0)
     assert cli.check(state, config, "s", transcript, "PostToolUse")["status"] == "clear"
     assert cli.check(state, config, "s", transcript, "PostToolUse")["status"] == "unchanged"
     assert state.session("s").attempts == 1
@@ -85,7 +84,7 @@ def test_finished_turn_can_find_oversight_after_recent_background_review(
     state, transcript, finding, monkeypatch, background_finding
 ):
     claim = "Your settings are preserved."
-    final_finding = replace(finding, evidence=[*finding.evidence, claim])
+    final_finding = finding._replace(evidence=[*finding.evidence, claim])
     replies = iter(
         [
             response(finding, agent_still_working=True) if background_finding else clear_response(),
@@ -99,7 +98,7 @@ def test_finished_turn_can_find_oversight_after_recent_background_review(
     )
     monkeypatch.setattr(backend, "review", lambda *a, **k: next(replies))
     monkeypatch.setattr(cli.time, "time", lambda: 1000.0)
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     before = cli.check(state, config, "s", transcript, "PostToolUse")
     assert before["status"] == ("suppressed" if background_finding else "clear")
     assert state.notes() == []
@@ -120,7 +119,7 @@ def test_finished_turn_respects_call_limits_during_background_cooldown(
 ):
     monkeypatch.setattr(backend, "review", lambda *a, **k: clear_response())
     monkeypatch.setattr(cli.time, "time", lambda: 1000.0)
-    config = replace(Config(), every_n_tools=1, **limit)
+    config = Config()._replace(every_n_tools=1, **limit)
     assert cli.check(state, config, "s", transcript, "PostToolUse")["status"] == "clear"
     append(transcript, "message", role="assistant", content="Done.")
     result = cli.check(state, config, "s", transcript, "Stop")
@@ -149,7 +148,7 @@ def test_check_records_selected_model_and_source(
 
     monkeypatch.setattr(backend, "review", reviewer)
     result = cli.check(
-        state, replace(Config(), model=configured), "s", transcript, "Stop", supplied, force
+        state, Config()._replace(model=configured), "s", transcript, "Stop", supplied, force
     )
     assert called == [expected]
     assert (result["model"], result["model_source"]) == (expected, source)
@@ -169,7 +168,7 @@ def test_confirmation_records_its_own_model_after_chat_model_changes(
         return {"confirmed": True, "reason": "Still unresolved", "evidence": finding.evidence}
 
     monkeypatch.setattr(backend, "review", reviewer)
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert (
         cli.check(state, config, "s", transcript, "PostToolUse", "gpt-6.1-sol")["status"]
         == "pending"
@@ -189,7 +188,7 @@ def test_configured_review_focus_reaches_reviewer(state, transcript, monkeypatch
         return clear_response()
 
     monkeypatch.setattr(backend, "review", reviewer)
-    config = replace(Config(), review_instructions=focus)
+    config = Config()._replace(review_instructions=focus)
     assert cli.check(state, config, "s", transcript, "Stop")["status"] == "clear"
 
 
@@ -367,7 +366,7 @@ def test_finding_waits_for_next_eligible_confirmation(state, transcript, finding
         return next(replies)
 
     monkeypatch.setattr(backend, "review", reviewer)
-    config = replace(Config(), every_n_tools=1, min_interval_seconds=0)
+    config = Config()._replace(every_n_tools=1, min_interval_seconds=0)
     result = cli.check(state, config, "s", transcript, "PostToolUse")
     assert result["status"] == "pending"
     assert state.notes() == []
@@ -398,7 +397,7 @@ def test_stop_withdraws_fixed_or_disclosed_candidate(
         ]
     )
     monkeypatch.setattr(backend, "review", lambda *a, **k: next(replies))
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert cli.check(state, config, "s", transcript, "PostToolUse")["status"] == "pending"
     append(transcript, "message", role="assistant", content=followup)
     assert cli.check(state, config, "s", transcript, "Stop")["status"] == "withdrawn"
@@ -424,7 +423,7 @@ def test_stop_confirms_new_candidate_in_same_stop(state, transcript, finding, mo
 
 def test_confirmation_keeps_both_sides_of_assistant_claim(state, transcript, finding, monkeypatch):
     append(transcript, "message", role="assistant", content="Your settings are preserved.")
-    claim = replace(finding, evidence=[*finding.evidence, "Your settings are preserved."])
+    claim = finding._replace(evidence=[*finding.evidence, "Your settings are preserved."])
     replies = iter(
         [
             response(claim, assistant_claim=True),
@@ -472,7 +471,7 @@ def test_final_check_off_retains_candidate_and_delivers_existing_note(
     state, transcript, finding, monkeypatch, capsys
 ):
     (state.directory / "config.toml").write_text("final_check = false\n")
-    queued = replace(finding, topic="other", summary="Another confirmed note.")
+    queued = finding._replace(topic="other", summary="Another confirmed note.")
     state.save("s", queued, 100, notify=True)
     state.candidate("s", finding, 100, "original", 0)
     event = {
@@ -532,7 +531,7 @@ def test_budget_notice_once_and_pending_confirmation_recovers_after_hour(
         ]
     )
     monkeypatch.setattr(backend, "review", lambda *a, **k: next(replies))
-    config = replace(Config(), every_n_tools=1, min_interval_seconds=0, max_checks_per_hour=1)
+    config = Config()._replace(every_n_tools=1, min_interval_seconds=0, max_checks_per_hour=1)
     assert cli.check(state, config, "s", transcript, "PostToolUse")["status"] == "pending"
     assert cli.check(state, config, "s", transcript, "Stop")["status"] == "pending"
     message = cli.notifications(state, "s")["systemMessage"]
@@ -806,7 +805,7 @@ def test_reviewer_rate_limit_pauses_same_model_across_sessions_and_recovers(
     assert cli.check(state, Config(), "one", transcript, "Stop", "limited")["status"] == "error"
     for event in ("Stop", "PostToolUse"):
         result = cli.check(
-            state, replace(Config(), every_n_tools=1), event, transcript, event, "limited"
+            state, Config()._replace(every_n_tools=1), event, transcript, event, "limited"
         )
         assert (result["status"], result["reason"]) == ("skipped", "reviewer rate limit backoff")
         assert state.session(event).attempts == 0
@@ -863,7 +862,7 @@ def test_explicit_check_can_probe_during_model_backoff(state, transcript, monkey
     now = 1000.0
     monkeypatch.setattr(cli.time, "time", lambda: now)
     state.defer_reviewer("configured", now)
-    config = replace(Config(), model="configured")
+    config = Config()._replace(model="configured")
     result = cli.check(state, config, "auto", transcript, "Stop", "hook-model")
     assert result["status"] == "skipped"
     calls = []

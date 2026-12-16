@@ -1,15 +1,14 @@
 import errno
 import os
-from dataclasses import dataclass, fields
 from pathlib import Path
+from typing import NamedTuple
 
 
 class ConfigError(ValueError):
     pass
 
 
-@dataclass(frozen=True)
-class Config:
+class Config(NamedTuple):
     enabled: bool = True
     every_n_tools: int = 6
     min_interval_seconds: int = 120
@@ -57,7 +56,7 @@ def load_config(directory: Path) -> Config:
             data = tomllib.load(file)
     except (OSError, ValueError, RecursionError) as error:
         raise ConfigError(f"Cannot read {path}: {error}") from error
-    unknown = data.keys() - {field.name for field in fields(Config)}
+    unknown = data.keys() - set(Config._fields)
     if unknown:
         raise ConfigError(f"{path}: Unknown configuration keys: {', '.join(sorted(unknown))}")
     for name in ("enabled", "final_check", "debug"):

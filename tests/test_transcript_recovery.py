@@ -2,7 +2,6 @@ import hashlib
 import json
 import sys
 from contextlib import contextmanager
-from dataclasses import replace
 
 import pytest
 from review_responses import clear_response
@@ -63,7 +62,7 @@ def test_changed_transcript_restarts_review_and_can_publish_current_finding(
 ):
     path = tmp_path / "rollout.jsonl"
     rollout(path, "Old failure" + (" extra" if change == "shrink" else ""))
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "pending"
     original = state.pending_candidate("s")
     assert original is not None
@@ -87,7 +86,7 @@ def test_changed_transcript_restarts_review_and_can_publish_current_finding(
 def test_unchanged_prefix_can_confirm_after_append(state, tmp_path, reviewer):
     path = tmp_path / "rollout.jsonl"
     rollout(path, "Old failure")
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "pending"
     with path.open("a") as stream:
         stream.write(json.dumps({"type": "event_msg", "payload": {}}) + "\n")
@@ -108,7 +107,7 @@ def test_background_read_failures_back_off_without_spending_model_budget(
     monkeypatch.setattr(cli.time, "time", lambda: now[0])
     monkeypatch.setattr(cli.time, "sleep", lambda _: None)
     monkeypatch.setattr(backend, "review", lambda *a, **k: clear_response())
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "transcript_unavailable"
     for _ in range(4):
         now[0] += 5
@@ -125,7 +124,7 @@ def test_background_read_failures_back_off_without_spending_model_budget(
 def test_legacy_candidate_is_reviewed_again_after_restart(state, tmp_path, reviewer):
     path = tmp_path / "rollout.jsonl"
     rollout(path, "Old failure")
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "pending"
     state.connection.execute("UPDATE candidates SET checkpoint = '{}' WHERE session_id = 's'")
     state.connection.commit()
@@ -148,7 +147,7 @@ def test_changed_prefix_during_confirmation_cannot_publish_stale_note(
 ):
     path = tmp_path / "rollout.jsonl"
     rollout(path, "Old failure")
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "pending"
     original_review = backend.review
 
@@ -196,7 +195,7 @@ def test_failure_backoff_survives_restart_and_stop_can_recover(state, tmp_path, 
     monkeypatch.setattr(cli.time, "time", lambda: 1000.0)
     monkeypatch.setattr(cli.time, "sleep", lambda _: None)
     monkeypatch.setattr(backend, "review", lambda *a, **k: clear_response())
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "transcript_unavailable"
     reopened = State(state.directory)
     try:
@@ -214,7 +213,7 @@ def test_legacy_candidate_restart_survives_exhausted_budget(state, tmp_path, rev
     rollout(path, "Old failure")
     now = [1000.0]
     monkeypatch.setattr(cli.time, "time", lambda: now[0])
-    config = replace(Config(), every_n_tools=1, max_checks_per_hour=1)
+    config = Config()._replace(every_n_tools=1, max_checks_per_hour=1)
     assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "pending"
     state.connection.execute("UPDATE candidates SET checkpoint = '{}' WHERE session_id = 's'")
     state.connection.commit()
@@ -236,7 +235,7 @@ def test_final_checkpoint_read_cannot_publish_after_mid_read_change(
 ):
     path = tmp_path / "rollout.jsonl"
     rollout(path, "Old failure")
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "pending"
     original_stream = transcript_module._stream
     opens = 0
@@ -293,7 +292,7 @@ def test_final_checkpoint_read_cannot_publish_after_mid_read_change(
 def test_final_read_retries_visible_append_after_eof(state, tmp_path, reviewer, monkeypatch):
     path = tmp_path / "rollout.jsonl"
     rollout(path, "Old failure")
-    config = replace(Config(), every_n_tools=1)
+    config = Config()._replace(every_n_tools=1)
     assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "pending"
     original_stream = transcript_module._stream
     opens = 0
@@ -345,7 +344,7 @@ def test_integer_decode_failure_uses_background_transcript_recovery(state, tmp_p
         sys.set_int_max_str_digits(640)
         with path.open("a") as stream:
             stream.write('{"type":"token_usage_record","payload":{"tokens":' + "9" * 641 + "}}\n")
-        result = cli.check(state, replace(Config(), every_n_tools=1), "s", path, "PostToolUse")
+        result = cli.check(state, Config()._replace(every_n_tools=1), "s", path, "PostToolUse")
         assert result["status"] == "transcript_unavailable"
         assert state.session("s").consecutive_transcript_failures == 1
         assert state.session("s").attempts == 0

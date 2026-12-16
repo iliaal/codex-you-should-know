@@ -1,5 +1,4 @@
 import re
-from dataclasses import fields
 from pathlib import Path
 
 import pytest
@@ -8,7 +7,9 @@ from you_should_know.config import Config, ConfigError, load_config
 
 README = Path(__file__).resolve().parent.parent / "README.md"
 ROW = re.compile(r"^\| `(\w+)` \| (\d+) to (\d+) \|$", re.MULTILINE)
-INTEGER_SETTINGS = sorted(field.name for field in fields(Config) if field.type in (int, int | None))
+INTEGER_SETTINGS = sorted(
+    name for name, kind in Config.__annotations__.items() if kind in (int, int | None)
+)
 
 
 def documented_ranges() -> dict[str, tuple[int, int]]:

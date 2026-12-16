@@ -8,7 +8,6 @@ import sqlite3
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -816,8 +815,17 @@ def debug_message(event: str, result: dict[str, Any]) -> str:
     )
 
 
+def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
+    arguments = sys.argv[1:] if argv is None else argv
+    # hooks.json runs these bare. Building the parser makes a help formatter, which
+    # imports _colorize, dataclasses and inspect on Python 3.14.
+    if len(arguments) == 1 and arguments[0] in {"hook", "notify"}:
+        return argparse.Namespace(data_dir=None, command=arguments[0])
+    return parser().parse_args(argv)
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+    args = parse_arguments(argv)
     is_hook = args.command in {"hook", "notify"}
     if is_hook and os.environ.get("YSK_REVIEWER_ACTIVE") == "1":
         print("{}")
@@ -933,7 +941,7 @@ def main(argv: list[str] | None = None) -> int:
             state.prune(config.retention_days, time.time())
             output = {
                 "data_directory": str(directory),
-                "config": asdict(config),
+                "config": config._asdict(),
                 "sessions": state.status(cwd=args.cwd),
                 **state.diagnostics(cwd=args.cwd, limit=args.limit, include_skipped=args.skipped),
             }

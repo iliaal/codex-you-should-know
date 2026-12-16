@@ -1,5 +1,4 @@
 import json
-from dataclasses import replace
 
 import pytest
 from review_responses import clear_response
@@ -153,7 +152,7 @@ def test_check_preserves_rejection_when_too_little_time_remains_for_retry(
 def test_retry_keeps_later_tool_events_eligible_for_background_review(state, tmp_path, monkeypatch):
     path = tmp_path / "rollout.jsonl"
     append_result(path, "Command failed")
-    config = replace(Config(), every_n_tools=2, min_interval_seconds=0)
+    config = Config()._replace(every_n_tools=2, min_interval_seconds=0)
     calls = []
 
     def check():
@@ -234,7 +233,7 @@ def test_check_rejects_evidence_removed_from_model_input(state, tmp_path, monkey
         return {"confirmed": True, "reason": "Unresolved", "evidence": ["UNSEEN INTERIOR"]}
 
     monkeypatch.setattr(backend, "review", reviewer)
-    config = replace(Config(), max_context_chars=200000, every_n_tools=1)
+    config = Config()._replace(max_context_chars=200000, every_n_tools=1)
     result = cli.check(state, config, "s", path, "PostToolUse")
     assert len(prompts) == (2 if phase == "review" else 1)
     assert result["status"] == "error"
@@ -262,7 +261,7 @@ def test_candidate_keeps_exact_budgeted_conversation(state, tmp_path, monkeypatc
     monkeypatch.setattr(backend, "review", reviewer)
     result = cli.check(
         state,
-        replace(Config(), max_context_chars=200000, every_n_tools=1),
+        Config()._replace(max_context_chars=200000, every_n_tools=1),
         "s",
         path,
         "PostToolUse",
@@ -296,7 +295,7 @@ def test_check_persists_rejected_quotes_and_nearest_span(state, tmp_path, monkey
         else {"confirmed": True, "reason": "Unresolved", "evidence": ["alpha\nbeto"]}
     )
     monkeypatch.setattr(backend, "review", lambda *a, **k: response)
-    config = replace(Config(), every_n_tools=1, max_checks_per_hour=1)
+    config = Config()._replace(every_n_tools=1, max_checks_per_hour=1)
     result = cli.check(state, config, "s", path, "PostToolUse")
     assert result["status"] == "error"
     assert state.session("s").attempts == 1
