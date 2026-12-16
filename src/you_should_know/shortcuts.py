@@ -124,6 +124,28 @@ def _insert(text: str, path: tuple[str, ...], value: Any) -> str:
     )
 
 
+def _remove_candidate(
+    text: str, match: re.Match[str], expected: dict[str, Any], path: tuple[str, ...]
+) -> str | None:
+    starts = [match.start()]
+    if match[3] == "1" and match.start() and text[match.start() - 1] == "\n":
+        length = 2 if text[: match.start()].endswith("\r\n") else 1
+        starts.insert(0, match.start() - length)
+    for start in starts:
+        possible = text[:start] + text[match.end() :]
+        comparison = copy.deepcopy(expected)
+        for depth in range(len(path) - 1, -1, -1):
+            if _matches(possible, comparison):
+                return possible
+            if depth == 0 or _get(comparison, path[:depth]) != {}:
+                break
+            parent = comparison
+            for part in path[: depth - 1]:
+                parent = parent[part]
+            del parent[path[depth - 1]]
+    return None
+
+
 def _remove(text: str) -> tuple[str, list[str], list[str]]:
     removed = []
     kept = []
@@ -132,39 +154,27 @@ def _remove(text: str) -> tuple[str, list[str], list[str]]:
         fragments = [match for match in FRAGMENT.finditer(text) if match[1] == name]
         if not fragments:
             continue
-        match = fragments[0]
         expected = tomllib.loads(text)
-        if (
-            len(fragments) != 1
-            or hashlib.sha256(match[4].encode()).hexdigest() != match[2]
-            or _get(expected, path) != value
-        ):
+        if _get(expected, path) != value:
             kept.append(name)
             continue
         parent = expected
         for part in path[:-1]:
             parent = parent[part]
         del parent[path[-1]]
-        starts = [match.start()]
-        if match[3] == "1" and match.start() and text[match.start() - 1] == "\n":
-            length = 2 if text[: match.start()].endswith("\r\n") else 1
-            starts.insert(0, match.start() - length)
+        # Marker text in a multiline value can match a real block byte for byte.
+        # Remove it only if the intended setting is the sole value that changes.
         candidate = None
-        for start in starts:
-            possible = text[:start] + text[match.end() :]
-            comparison = copy.deepcopy(expected)
-            for depth in range(len(path) - 1, -1, -1):
-                if _matches(possible, comparison):
-                    candidate = possible
-                    break
-                if depth == 0 or _get(comparison, path[:depth]) != {}:
-                    break
-                parent = comparison
-                for part in path[: depth - 1]:
-                    parent = parent[part]
-                del parent[path[depth - 1]]
+        for match in fragments:
+            if hashlib.sha256(match[4].encode()).hexdigest() != match[2]:
+                continue
+            possible = _remove_candidate(text, match, expected, path)
+            if possible is None:
+                continue
             if candidate is not None:
+                candidate = None
                 break
+            candidate = possible
         if candidate is None:
             kept.append(name)
         else:

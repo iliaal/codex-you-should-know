@@ -233,6 +233,24 @@ def test_remove_ignores_marker_text_inside_a_multiline_string(tmp_path):
     assert config.read_text() == original
 
 
+@pytest.mark.parametrize("example_first", [False, True])
+def test_remove_owned_shortcuts_when_multiline_notes_copy_their_markers(tmp_path, example_first):
+    config = tmp_path / "config.toml"
+    installed = run_shortcuts(tmp_path, "install")
+    assert installed.returncode == 0, installed.stderr
+    blocks = config.read_bytes()
+    example = b'notes = """\n' + blocks + b'"""\n'
+    config.write_bytes(example + blocks if example_first else blocks + example)
+
+    removed = run_shortcuts(tmp_path, "remove")
+    assert removed.returncode == 0, removed.stderr
+    result = json.loads(removed.stdout)
+    assert result["status"] == "removed"
+    assert len(result["removed"]) == 5
+    assert result["kept_modified"] == []
+    assert config.read_bytes() == example
+
+
 def test_explicit_config_path_does_not_touch_default_profile(tmp_path):
     default = tmp_path / "config.toml"
     default.write_text('model = "default"\n')
