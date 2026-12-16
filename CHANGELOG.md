@@ -6,6 +6,11 @@
 
 - Load `hashlib`, `tomllib` and the assessment helpers (with `difflib`) only when a hook needs them, so `notify` polls and prompt hooks without an active note skip them. On Linux x86-64 (Intel Xeon, Python 3.13.5), a `notify` poll with no queued note took 48.58 ms instead of 56.31 ms (medians of 600 interleaved runs), and a prompt hook with no active note took 50.67 ms instead of 60.12 ms (400 runs). In a 19-call hook sequence, output and stored rows matched the previous release (timestamps excluded).
 
+### Fixed
+
+- A pending notification no longer changes the recorded project or display-hook
+  timestamp during an automatically skipped headless Codex run.
+
 ## [0.3.9] - 2026-12-14
 
 ### Fixed
