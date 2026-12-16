@@ -1,5 +1,6 @@
 import io
 import json
+import sqlite3
 import subprocess
 import sys
 import time
@@ -99,3 +100,43 @@ def test_pending_headless_notify_preserves_interactive_project(tmp_path, monkeyp
         assert notify() == {"systemMessage": "A queued warning"}
         assert state.session("new").cwd == str(other)
         assert not state.has_notifications("new")
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_skipped_notify_does_not_upgrade_legacy_schema(tmp_path, monkeypatch, capsys, pending):
+    monkeypatch.delenv("YSK_REVIEWER_ACTIVE", raising=False)
+    monkeypatch.setattr(cli, "noninteractive_host", lambda: True)
+
+    def notify():
+        monkeypatch.setattr("sys.stdin", io.StringIO(EVENT))
+        assert cli.main(["--data-dir", str(tmp_path), "notify"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    with closing(State(tmp_path)) as state:
+        if pending:
+            state.queue_error("new", "A queued warning")
+        state.connection.execute("PRAGMA user_version = 0")
+        assert notify() == {}
+        assert state.connection.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert state.has_notifications("new") is pending
+
+        monkeypatch.setattr(cli, "noninteractive_host", lambda: False)
+        if not pending:
+            state.queue_error("new", "A queued warning")
+        assert notify() == {"systemMessage": "A queued warning"}
+        assert not state.has_notifications("new")
+        assert state.connection.execute("PRAGMA user_version").fetchone()[0] > 0
+
+
+def test_notify_leaves_database_without_queue_unmigrated(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("YSK_REVIEWER_ACTIVE", raising=False)
+    monkeypatch.setattr("sys.stdin", io.StringIO(EVENT))
+    directory = tmp_path / "legacy #1?"
+    directory.mkdir()
+    path = directory / "state.sqlite3"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("CREATE TABLE old_marker (value TEXT)")
+        contents = path.read_bytes()
+        assert cli.main(["--data-dir", str(directory), "notify"]) == 0
+        assert json.loads(capsys.readouterr().out) == {}
+        assert path.read_bytes() == contents

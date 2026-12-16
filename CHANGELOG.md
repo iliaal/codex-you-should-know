@@ -7,6 +7,12 @@
 - Remove installed keyboard shortcuts even when a multiline TOML value holds
   a copy of their generated blocks. The copied text is preserved byte for byte.
 
+- A pending notification no longer changes the recorded project or display-hook
+  timestamp during an automatically skipped headless Codex run.
+
+- Empty display-hook polls and automatically skipped headless polls no longer
+  upgrade the local database schema. Pending notes still deliver on an eligible poll.
+
 ### Performance
 
 - Resolve repeated saved working directories once when selecting sessions for
@@ -15,11 +21,6 @@
   The report is unchanged, and symlink changes still take effect on the next call.
 - Load `hashlib`, `tomllib` and the assessment helpers (with `difflib`) only when a hook needs them, so `notify` polls and prompt hooks without an active note skip them. On Linux x86-64 (Intel Xeon, Python 3.13.5), a `notify` poll with no queued note took 48.58 ms instead of 56.31 ms (medians of 600 interleaved runs), and a prompt hook with no active note took 50.67 ms instead of 60.12 ms (400 runs). In a 19-call hook sequence, output and stored rows matched the previous release (timestamps excluded).
 - Define `Config`, `Finding` and `Session` as named tuples instead of dataclasses, and run the bare `hook` and `notify` commands without building the argument parser, so hooks load neither `dataclasses` nor `inspect` on Python 3.11 to 3.14 (on 3.14 the parser's help formatter imports both). On Linux x86-64 (Intel Xeon @ 2.10GHz, Python 3.13.18), the per-tool review hook took 43.51 ms instead of 62.94 ms when cadence skipped the check, and a `notify` poll with no queued note took 39.75 ms instead of 58.42 ms (medians of 300 interleaved runs each; on Python 3.14.6, 43.79 ms instead of 64.98 ms and 40.08 ms instead of 60.88 ms). Output and stored row counts matched the previous code over 28 hook calls.
-
-### Fixed
-
-- A pending notification no longer changes the recorded project or display-hook
-  timestamp during an automatically skipped headless Codex run.
 
 ## [0.3.9] - 2026-12-14
 
