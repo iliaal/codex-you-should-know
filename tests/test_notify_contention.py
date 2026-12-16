@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from you_should_know import cli
+from you_should_know import cli, host
 from you_should_know.assessment import Finding
 from you_should_know.state import State
 
@@ -67,3 +67,35 @@ def test_pending_notify_delivers_and_records_hook(tmp_path, monkeypatch, capsys,
         assert note.summary in notify()["systemMessage"]
         assert not state.has_notifications("new")
         assert "PostToolUse:notify" in state.diagnostics()["hooks"]["new"]
+
+
+@pytest.mark.parametrize("argv", [["codex", "exec", "resume", "--last"], ["codex", "review"]])
+def test_pending_headless_notify_preserves_interactive_project(tmp_path, monkeypatch, capsys, argv):
+    monkeypatch.delenv("YSK_REVIEWER_ACTIVE", raising=False)
+    monkeypatch.setattr(host.os, "getppid", lambda: 123)
+    monkeypatch.setattr(host, "process_info", lambda _pid: (1, "/installed/bin/codex", argv))
+    original = tmp_path / "interactive"
+    other = tmp_path / "headless"
+    event = json.loads(EVENT) | {"cwd": str(other)}
+
+    def notify():
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+        assert cli.main(["--data-dir", str(tmp_path), "notify"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    with closing(State(tmp_path)) as state:
+        state.hook_seen("new", "Stop", str(original))
+        state.queue_error("new", "A queued warning")
+        version = state.connection.execute("PRAGMA data_version").fetchone()[0]
+        assert notify() == {}
+        assert state.session("new").cwd == str(original)
+        assert "PostToolUse:notify" not in state.diagnostics()["hooks"]["new"]
+        assert state.connection.execute("PRAGMA data_version").fetchone()[0] == version
+        assert state.has_notifications("new")
+
+        monkeypatch.setattr(
+            host, "process_info", lambda _pid: (1, "/installed/bin/codex", ["codex"])
+        )
+        assert notify() == {"systemMessage": "A queued warning"}
+        assert state.session("new").cwd == str(other)
+        assert not state.has_notifications("new")

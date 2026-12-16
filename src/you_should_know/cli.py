@@ -855,7 +855,6 @@ def main(argv: list[str] | None = None) -> int:
             if not state.has_notifications(event["session_id"]):
                 print("{}")
                 return 0
-            state.hook_seen(event["session_id"], "PostToolUse:notify", event.get("cwd", ""))
         if event and noninteractive_host():
             print("{}")
             return 0
@@ -875,8 +874,11 @@ def main(argv: list[str] | None = None) -> int:
                 diagnostics={"transcript_errors": [{**error.diagnostics, "reason": str(error)}]},
             )
 
-        if event and args.command != "notify":
-            state.hook_seen(event["session_id"], event["hook_event_name"], event.get("cwd", ""))
+        if event:
+            hook_name = (
+                "PostToolUse:notify" if args.command == "notify" else event["hook_event_name"]
+            )
+            state.hook_seen(event["session_id"], hook_name, event.get("cwd", ""))
         if event and event["hook_event_name"] == "UserPromptSubmit":
             output = reply(
                 state,
