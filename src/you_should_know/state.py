@@ -940,13 +940,14 @@ class State:
 
     def status(self, cwd: str | None = None) -> list[dict[str, Any]]:
         scope, params = self._cwd_filter(cwd)
-        return [
-            {**dict(row), "unknown_record_types": json.loads(row["unknown_record_types"])}
-            for row in self.connection.execute(
-                f"SELECT * FROM sessions WHERE {scope} ORDER BY last_attempt DESC LIMIT 20",
-                params,
-            )
-        ]
+        with self._cached_report_directories():
+            return [
+                {**dict(row), "unknown_record_types": json.loads(row["unknown_record_types"])}
+                for row in self.connection.execute(
+                    f"SELECT * FROM sessions WHERE {scope} ORDER BY last_attempt DESC LIMIT 20",
+                    params,
+                )
+            ]
 
     def diagnostics(
         self, cwd: str | None = None, *, limit: int = 20, include_skipped: bool = False

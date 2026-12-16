@@ -221,3 +221,36 @@ def test_note_and_candidate_directory_cache_is_per_report(
         assert [row["session_id"] for row in after] == ["c", "c"]
     else:
         assert {row["cwd"] for row in after if row["session_id"] == "a"} == {str(second)}
+
+
+def test_scoped_status_resolves_each_stored_directory_once_per_call(state, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    other = tmp_path / "other"
+    project.mkdir()
+    other.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(project)
+    stored_directory(state, "direct", str(project))
+    for i in range(3):
+        stored_directory(state, f"alias-{i}", str(alias))
+
+    calls = Counter()
+    original = state_module._stored_cwd
+
+    def counted(cwd):
+        calls[cwd] += 1
+        return original(cwd)
+
+    monkeypatch.setattr(state_module, "_stored_cwd", counted)
+    assert {row["session_id"] for row in state.status(str(project))} == {
+        "direct",
+        "alias-0",
+        "alias-1",
+        "alias-2",
+    }
+    assert calls == {str(project): 1, str(alias): 1}
+
+    alias.unlink()
+    alias.symlink_to(other)
+    assert [row["session_id"] for row in state.status(str(project))] == ["direct"]
+    assert calls == {str(project): 2, str(alias): 2}
