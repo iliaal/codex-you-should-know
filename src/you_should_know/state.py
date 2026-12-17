@@ -598,13 +598,37 @@ class State:
                 ("project" if project else "session", target),
             )
 
-    def has_notifications(self, session_id: str) -> bool:
+    @staticmethod
+    def _has_notifications(connection: sqlite3.Connection, session_id: str) -> bool:
         return (
-            self.connection.execute(
+            connection.execute(
                 "SELECT 1 FROM notifications WHERE session_id = ? LIMIT 1", (session_id,)
             ).fetchone()
             is not None
         )
+
+    def has_notifications(self, session_id: str) -> bool:
+        return self._has_notifications(self.connection, session_id)
+
+    @classmethod
+    def peek_notifications(cls, directory: Path, session_id: str) -> bool:
+        """Check an existing queue without creating or migrating plugin state."""
+        path = directory / "state.sqlite3"
+        if not path.exists():
+            return False
+        try:
+            # Path.as_uri() imports hashlib on Python 3.14, even on empty polls.
+            name = str(path.absolute()).replace("%", "%25").replace("?", "%3F").replace("#", "%23")
+            with contextlib.closing(
+                sqlite3.connect(f"file:{name}?mode=ro", uri=True, timeout=0)
+            ) as connection:
+                return cls._has_notifications(connection, session_id)
+        except sqlite3.OperationalError as error:
+            if str(error) == "no such table: notifications":
+                return False
+            if error.sqlite_errorcode == sqlite3.SQLITE_CANTOPEN and not path.exists():
+                return False
+            raise
 
     @contextlib.contextmanager
     def _transaction(self) -> Generator[None]:

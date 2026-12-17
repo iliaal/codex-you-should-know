@@ -847,19 +847,17 @@ def main(argv: list[str] | None = None) -> int:
         if is_hook and not config.enabled:
             print("{}")
             return 0
-        if event and args.command == "notify":
-            if not (directory / "state.sqlite3").exists():
-                print("{}")
-                return 0
-            state = State(directory, timeout=0)
-            if not state.has_notifications(event["session_id"]):
-                print("{}")
-                return 0
+        if (
+            event
+            and args.command == "notify"
+            and not State.peek_notifications(directory, event["session_id"])
+        ):
+            print("{}")
+            return 0
         if event and noninteractive_host():
             print("{}")
             return 0
-        if state is None:
-            state = State(directory)
+        state = State(directory, timeout=0) if args.command == "notify" else State(directory)
 
         def record_reply_error(error: TranscriptError) -> None:
             assert state is not None and event is not None
