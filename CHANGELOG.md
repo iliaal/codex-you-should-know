@@ -10,6 +10,9 @@
 
 ### Fixed
 
+- Preserve the complete tool output or message when its framed transcript text
+  fits within the review context limit.
+
 - Remove installed keyboard shortcuts even when a multiline TOML value holds
   a copy of their generated blocks. The copied text is preserved byte for byte.
 
