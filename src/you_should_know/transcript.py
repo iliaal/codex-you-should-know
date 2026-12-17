@@ -445,9 +445,9 @@ def _read(
                     users.append((sequence, _clip_block(block, max_chars // 3)))
                 if final:
                     finals.append((sequence, _clip_block(block, max_chars // 4)))
-                block = _clip_block(block, max_chars - 2)
+                block = _clip_block(block, max_chars)
+                total += len(block) + (2 if recent else 0)
                 recent.append((sequence, block))
-                total += len(block) + 2
                 while total > max_chars and len(recent) > 1:
                     _, removed = recent.popleft()
                     total -= len(removed) + 2

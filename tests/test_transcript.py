@@ -646,3 +646,35 @@ def test_snapshot_keeps_json_byte_decoding_and_digest(tmp_path: Path, encoding: 
     raw = path.read_bytes()
     assert offset == len(raw)
     assert checkpoint["sha256"] == hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize("with_request", [False, True])
+@pytest.mark.parametrize("reader", ["full", "snapshot", "delta"])
+@pytest.mark.parametrize("length", [999, 1_000])
+def test_context_keeps_complete_evidence_that_fits_budget(tmp_path, with_request, reader, length):
+    request = "Inspect the exported manifest."
+    before = frame("user", request) + "\n\n" if with_request else ""
+    label = "tool result: id=42"
+    payload = "a" * (length - len(before) - len(frame(label, "")) - 2)
+    midpoint = len(payload) // 2
+    identifier = "manifest.json"
+    output = payload[:midpoint] + identifier + payload[midpoint + len(identifier) :]
+    expected = before + frame(label, output)
+    assert len(expected) == length
+
+    path = rollout(tmp_path)
+    _, offset = read_snapshot(path)
+    records = []
+    if with_request:
+        records.append(message("user", request))
+    records.append({"type": "function_call_output", "call_id": "42", "output": output})
+    path = rollout(tmp_path, *records)
+
+    if reader == "full":
+        context = read_transcript(path, 1_000)
+    elif reader == "snapshot":
+        context, _ = read_snapshot(path, 1_000, checkpoint={})
+    else:
+        context = read_since(path, offset, 1_000)
+    assert "manifest.json" in context
+    assert context == expected
