@@ -617,8 +617,10 @@ class State:
         if not path.exists():
             return False
         try:
+            # Path.as_uri() imports hashlib on Python 3.14, even on empty polls.
+            name = str(path.absolute()).replace("%", "%25").replace("?", "%3F").replace("#", "%23")
             with contextlib.closing(
-                sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0)
+                sqlite3.connect(f"file:{name}?mode=ro", uri=True, timeout=0)
             ) as connection:
                 return cls._has_notifications(connection, session_id)
         except sqlite3.OperationalError as error:

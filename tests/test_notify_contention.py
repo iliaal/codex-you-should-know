@@ -128,6 +128,14 @@ def test_skipped_notify_does_not_upgrade_legacy_schema(tmp_path, monkeypatch, ca
         assert state.connection.execute("PRAGMA user_version").fetchone()[0] > 0
 
 
+def test_peek_notifications_escapes_sqlite_uri_delimiters(tmp_path):
+    directory = tmp_path / "queue %2F #1?"
+    with closing(State(directory)) as state:
+        state.queue_error("new", "A queued warning")
+        assert State.peek_notifications(directory, "new")
+        assert not State.peek_notifications(directory, "other")
+
+
 def test_notify_leaves_database_without_queue_unmigrated(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("YSK_REVIEWER_ACTIVE", raising=False)
     monkeypatch.setattr("sys.stdin", io.StringIO(EVENT))
