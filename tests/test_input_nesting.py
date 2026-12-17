@@ -1,5 +1,6 @@
 """Synthetic host input only; no captured sessions or reviewer model calls."""
 
+import functools
 import io
 import json
 import os
@@ -16,12 +17,28 @@ from you_should_know.state import State
 READERS = ["full", "snapshot", "since", "since_snapshot", "latest"]
 
 
-def nested_json(kind, depth=10_000):
+def nested_json(kind, depth=None):
     opening, closing = ("[", "]") if kind == "array" else ('{"nested":', "}")
+    depth = overflow_depth(kind) if depth is None else depth
     return opening * depth + '"synthetic-private-canary"' + closing * depth
 
 
-def metadata(kind, depth=10_000):
+@functools.cache
+def overflow_depth(kind):
+    # Python 3.14 bounds JSON nesting by the remaining C stack instead of a fixed
+    # call count, so 10,000 levels can parse there. Keep each record within its line cap.
+    for depth in (10_000, 50_000, 90_000):
+        text = nested_json(kind, depth)
+        if len(text) > transcript._MAX_LINE_BYTES - 100:
+            break
+        try:
+            json.loads(text)
+        except RecursionError:
+            return depth
+    pytest.skip(f"this Python parses {kind} JSON nested within a transcript line")
+
+
+def metadata(kind, depth=None):
     return '{"type":"token_usage_record","payload":{"extra":' + nested_json(kind, depth) + "}}"
 
 

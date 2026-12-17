@@ -16,6 +16,23 @@ def nested_json(kind: str, depth: int) -> str:
     return opening * depth + '"private-recursion-canary"' + closing * depth
 
 
+def overflow_depth(kind: str, source: str) -> int:
+    """Return a depth past this Python's JSON nesting limit that fits the source's cap."""
+    # Python 3.14 bounds JSON nesting by the remaining C stack instead of a fixed
+    # call count, so 10,000 levels can parse there and the 64 KiB result cap may not
+    # hold enough nesting to overflow.
+    cap = backend.MAX_RESULT_BYTES if source == "result" else backend.MAX_OUTPUT_BYTES
+    for depth in (10_000, 50_000, 90_000):
+        text = nested_json(kind, depth)
+        if len(text) > cap - 1024:
+            break
+        try:
+            json.loads(text)
+        except RecursionError:
+            return depth
+    pytest.skip(f"this Python parses {kind} JSON nested within the {source} cap")
+
+
 @pytest.fixture
 def fake_reviewer(tmp_path, monkeypatch):
     executable = tmp_path / "codex"
@@ -45,8 +62,9 @@ def fake_reviewer(tmp_path, monkeypatch):
 @pytest.mark.parametrize("kind", ["array", "object"])
 @pytest.mark.parametrize("source,ending", [("stream", "\n"), ("stream", ""), ("result", "")])
 def test_excessively_nested_reviewer_json_is_a_backend_error(fake_reviewer, kind, source, ending):
-    raw = '{"finding":' + nested_json(kind, 10_000) + "}"
-    assert len(raw.encode()) < backend.MAX_RESULT_BYTES < backend.MAX_OUTPUT_BYTES
+    raw = '{"finding":' + nested_json(kind, overflow_depth(kind, source)) + "}"
+    cap = backend.MAX_RESULT_BYTES if source == "result" else backend.MAX_OUTPUT_BYTES
+    assert len(raw.encode()) < cap
     schema = fake_reviewer(raw, source, ending)
     with pytest.raises(backend.BackendError) as caught:
         backend.review("synthetic test", schema, timeout=5)
@@ -110,7 +128,7 @@ def test_nested_review_failure_is_recorded_and_can_recover(
             )
             assert cli.check(state, config, "s", path, "PostToolUse")["status"] == "pending"
         previous_hash = state.session("s").last_hash if confirming else ""
-        raw = '{"finding":' + nested_json("array", 10_000) + "}"
+        raw = '{"finding":' + nested_json("array", overflow_depth("array", source)) + "}"
         fake_reviewer(raw, source)
         result = cli.check(state, config, "s", path, "PostToolUse")
         assert result["status"] == "error"
