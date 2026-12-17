@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### For contributors
+
+- Pick nesting-test depths that overflow the running Python's JSON limit, so the
+  suite and `python3 scripts/dev_update.py` pass on Python 3.14, where 10,000 levels
+  can parse. Result-file cases skip when their 64 KiB cap can't hold enough nesting.
+
 ### Fixed
 
 - Remove installed keyboard shortcuts even when a multiline TOML value holds
