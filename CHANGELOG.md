@@ -1,6 +1,13 @@
 # Changelog
 
 ## [Unreleased]
+### Performance
+
+- Skip reading and hashing all retained session IDs during Stop and status
+  cleanup when there are no review lock files. In a local Linux x86-64
+  rehearsal (AMD EPYC 9V74, Python 3.12), a Stop hook with 10,000 retained
+  sessions and its final check disabled took 35.71 instead of 48.72 ms,
+  including Python startup. Lock retention and database cleanup are unchanged.
 
 ## [0.3.10] - 2026-12-17
 

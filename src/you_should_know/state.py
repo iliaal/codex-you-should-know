@@ -1124,8 +1124,6 @@ class State:
         }
 
     def prune(self, retention_days: int, now: float) -> dict[str, int]:
-        import hashlib
-
         cutoff = now - retention_days * 86_400
         removed: dict[str, int] = {}
         with _prune_guard(self.directory, exclusive=True) as acquired:
@@ -1181,12 +1179,16 @@ class State:
                     "DELETE FROM transcript_retries WHERE session_id NOT IN "
                     "(SELECT session_id FROM sessions)"
                 ).rowcount
-            active_keys = {
-                hashlib.sha256(row["session_id"].encode()).hexdigest()
-                for row in self.connection.execute("SELECT session_id FROM sessions")
-            }
             removed["locks"] = 0
+            active_keys = None
             for path in self.directory.glob("review-*.lock"):
+                if active_keys is None:
+                    import hashlib
+
+                    active_keys = {
+                        hashlib.sha256(row["session_id"].encode()).hexdigest()
+                        for row in self.connection.execute("SELECT session_id FROM sessions")
+                    }
                 key = path.name.removeprefix("review-").removesuffix(".lock")
                 if key in active_keys or path.stat().st_mtime >= cutoff:
                     continue
