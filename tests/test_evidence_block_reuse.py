@@ -37,14 +37,14 @@ def test_one_source_parse_per_decision(monkeypatch, kind, count):
             ["tool result: id=1", "assistant final", "user"], quotes, strict=False
         )
     )
-    original = assessment._evidence_blocks
+    original = assessment.source_blocks
     calls = []
 
     def tracked(text):
         calls.append(text)
         return original(text)
 
-    monkeypatch.setattr(assessment, "_evidence_blocks", tracked)
+    monkeypatch.setattr(assessment, "source_blocks", tracked)
     result = parse(kind, quotes, transcript, assistant_claim=count > 1)
     if kind == "finding":
         assert result == assessment.Finding(
@@ -79,6 +79,39 @@ def test_invalid_or_missing_first_quote_does_not_parse_sources(monkeypatch, kind
     def unexpected_parse(text):
         pytest.fail("Invalid or absent evidence should fail before source parsing")
 
-    monkeypatch.setattr(assessment, "_evidence_blocks", unexpected_parse)
+    monkeypatch.setattr(assessment, "source_blocks", unexpected_parse)
     with pytest.raises(assessment.AssessmentError):
         parse(kind, quotes, frame("tool result: id=1", "preferences lost"))
+
+
+@pytest.mark.parametrize("kind", ["finding", "confirmed", "withdrawn"])
+def test_evidence_scan_stops_only_after_all_required_sources(monkeypatch, kind):
+    # Earlier user copies establish membership, but not tool/assistant provenance.
+    quotes = ["preferences lost", "settings preserved"]
+    sources = [
+        ("user", " / ".join(quotes)),
+        ("tool result: id=1", quotes[0]),
+        ("assistant final", quotes[1]),
+        ("tool result: id=2", "irrelevant trailing block"),
+    ]
+    visited = []
+
+    def tracked(_text):
+        for source in sources:
+            visited.append(source[0])
+            yield source
+
+    monkeypatch.setattr(assessment, "source_blocks", tracked)
+    transcript = "\n\n".join(frame(label, body) for label, body in sources)
+    assert parse(kind, quotes, transcript, assistant_claim=kind != "withdrawn")
+    assert visited == [label for label, _ in sources[: 1 if kind == "withdrawn" else 3]]
+
+
+def test_earlier_cross_block_quote_keeps_priority_over_missing_later_quote():
+    transcript = frame("tool result: id=1", "first") + frame("assistant final", "second")
+    quote = transcript[transcript.index("first") :]
+    with pytest.raises(
+        assessment.AssessmentError,
+        match="Each evidence quote must come from a single conversation block",
+    ):
+        parse("confirmed", [quote, "absent"], transcript, assistant_claim=True)

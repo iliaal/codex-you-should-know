@@ -57,46 +57,54 @@ def _text(value: object, field: str, maximum: int) -> str:
     return value
 
 
-def _quotes(value: object, transcript: str) -> tuple[list[str], list[tuple[str, str]]]:
-    if not isinstance(value, list) or not 1 <= len(value) <= 3:
-        raise AssessmentError("A finding must cite one to three transcript quotes")
-    quotes = [_text(quote, "evidence", 500) for quote in value]
-    blocks: list[tuple[str, str]] = []
-    for quote in quotes:
-        if quote not in transcript:
-            raise MissingEvidenceQuote(
-                "Reviewer evidence does not occur in the supplied conversation"
-            )
-        if not blocks:
-            blocks = _evidence_blocks(transcript)
-        if not any(quote in body for _, body in blocks):
-            raise AssessmentError("Each evidence quote must come from a single conversation block")
-    return quotes, blocks
-
-
-def _evidence_blocks(transcript: str) -> list[tuple[str, str]]:
-    return [
+def _iter_evidence_blocks(transcript: str) -> Iterable[tuple[str, str]]:
+    return (
         (label, part)
         for label, body in source_blocks(transcript)
         for part in body.split(_TRUNCATED)
-    ]
+    )
 
 
-def _evidence(value: object, transcript: str, *, assistant_claim: bool = False) -> list[str]:
-    quotes, blocks = _quotes(value, transcript)
-    if not any(
-        quote in text
-        for label, text in blocks
-        if label.startswith("tool result:")
-        for quote in quotes
-    ):
+def _validate_quotes(
+    value: object,
+    transcript: str,
+    *,
+    require_tool: bool = False,
+    assistant_claim: bool = False,
+) -> list[str]:
+    if not isinstance(value, list) or not 1 <= len(value) <= 3:
+        raise AssessmentError("A finding must cite one to three transcript quotes")
+    quotes = [_text(quote, "evidence", 500) for quote in value]
+    if quotes[0] not in transcript:
+        raise MissingEvidenceQuote("Reviewer evidence does not occur in the supplied conversation")
+
+    missing = set(quotes)
+    need_tool = require_tool
+    need_assistant = assistant_claim
+    for label, body in _iter_evidence_blocks(transcript):
+        check_tool = need_tool and label.startswith("tool result:")
+        check_assistant = need_assistant and label in {"assistant", _FINAL_ASSISTANT}
+        for quote in quotes:
+            if (quote in missing or check_tool or check_assistant) and quote in body:
+                missing.discard(quote)
+                if check_tool:
+                    need_tool = False
+                if check_assistant:
+                    need_assistant = False
+        if not missing and not need_tool and not need_assistant:
+            return quotes
+
+    # Keep validation errors in quote order before applying source requirements.
+    for quote in quotes:
+        if quote in missing:
+            if quote not in transcript:
+                raise MissingEvidenceQuote(
+                    "Reviewer evidence does not occur in the supplied conversation"
+                )
+            raise AssessmentError("Each evidence quote must come from a single conversation block")
+    if need_tool:
         raise AssessmentError("A finding must cite evidence from a tool-result block")
-    if assistant_claim and not any(
-        quote in text
-        for label, text in blocks
-        if label in {"assistant", _FINAL_ASSISTANT}
-        for quote in quotes
-    ):
+    if need_assistant:
         raise AssessmentError("A finding about an assistant claim must quote the assistant too")
     return quotes
 
@@ -161,7 +169,7 @@ def evidence_diagnostics(response: object, transcript: str, reason: str) -> dict
     evidence = value["evidence"]
     quotes = evidence if isinstance(evidence, list) else [evidence]
     shown_quotes = quotes[:8]
-    blocks = _evidence_blocks(transcript)
+    blocks = list(_iter_evidence_blocks(transcript))
     nearest = _nearest_matches(
         [quote[:500] if isinstance(quote, str) else "" for quote in shown_quotes], blocks
     )
@@ -232,7 +240,12 @@ def parse_finding(
         _text(value["topic"], "topic", 160),
         _text(value["summary"], "summary", 280),
         _text(value["explanation"], "explanation", 1600),
-        _evidence(value["evidence"], transcript, assistant_claim=value["assistant_claim"]),
+        _validate_quotes(
+            value["evidence"],
+            transcript,
+            require_tool=True,
+            assistant_claim=value["assistant_claim"],
+        ),
     )
     if value["agent_still_working"]:
         if suppressed is not None:
@@ -555,7 +568,12 @@ def parse_confirmation(
         raise AssessmentError("Confirmation returned invalid confirmed")
     reason = _text(response["reason"], "reason", 800)
     if response["confirmed"]:
-        _evidence(response["evidence"], evidence_transcript, assistant_claim=assistant_claim)
+        _validate_quotes(
+            response["evidence"],
+            evidence_transcript,
+            require_tool=True,
+            assistant_claim=assistant_claim,
+        )
     elif response["evidence"] != []:
-        _quotes(response["evidence"], evidence_transcript)
+        _validate_quotes(response["evidence"], evidence_transcript)
     return response["confirmed"], reason

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Finding and confirmation validation stream framed transcript blocks, stopping
+  once all quotes and required sources match. With citations halfway through
+  a 57,433-character tool-heavy transcript, confirmation validation fell from
+  637.04 to 389.69 µs and peak traced Python allocation from 112,889 to 2,517
+  bytes (Python 3.11.18, AMD EPYC 9V74 Linux x86-64). Late citations showed no
+  clear time change. Quote and source checks are unchanged.
+
 ## [0.3.10] - 2026-12-17
 
 ### For contributors
