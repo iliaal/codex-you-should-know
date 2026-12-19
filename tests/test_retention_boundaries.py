@@ -43,6 +43,29 @@ def state(tmp_path):
         state.close()
 
 
+@pytest.mark.parametrize("with_locks", [False, True])
+def test_prune_only_collects_session_keys_when_review_locks_exist(state, monkeypatch, with_locks):
+    monkeypatch.setattr("you_should_know.state.time.time", lambda: NOW)
+    state.observe("kept", False)
+    active = state.directory / f"review-{hashlib.sha256(b'kept').hexdigest()}.lock"
+    orphan = state.directory / "review-orphan.lock"
+    if with_locks:
+        for path in (active, orphan):
+            path.touch()
+            os.utime(path, (CUTOFF - 1, CUTOFF - 1))
+    queries = []
+    state.connection.set_trace_callback(queries.append)
+    try:
+        report = state.prune(30, NOW)
+    finally:
+        state.connection.set_trace_callback(None)
+    assert queries.count("SELECT session_id FROM sessions") == int(with_locks)
+    assert report["sessions"] == 0
+    assert report["locks"] == int(with_locks)
+    assert active.exists() is with_locks
+    assert not orphan.exists()
+
+
 @pytest.mark.parametrize(
     "table",
     [
