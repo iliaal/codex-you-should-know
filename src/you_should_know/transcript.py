@@ -487,11 +487,6 @@ def _read(
         _format_line_prefix(location)
         exc.diagnostics = location
         raise
-    except OSError as exc:
-        _format_line_prefix(location)
-        raise TranscriptError(
-            f"Cannot read transcript: {exc.strerror or type(exc).__name__}", diagnostics=location
-        ) from exc
     if unknown_types is not None:
         unknown_types.update(unknown)
     if not omitted:
@@ -536,7 +531,9 @@ def read_since_snapshot(
                 raise TranscriptChanged("Transcript was truncated; review restarted")
             return "[Transcript was truncated; subsequent context is unavailable]", offset
     except OSError as exc:
-        raise TranscriptError(f"Cannot read transcript: {exc.strerror}") from exc
+        raise TranscriptError(
+            f"Cannot read transcript: {exc.strerror or type(exc).__name__}"
+        ) from exc
     return _read(
         path,
         max_chars,
@@ -551,28 +548,20 @@ def last_assistant_message(path: Path) -> str:
     latest = ""
     recognized = False
     location = _location(path)
-    try:
-        with _stream(path, location) as stream:
-            for row, _ in _records(stream, complete_only=True, location=location):
-                if row is None:
-                    continue
-                kind, payload = _record_payload(row)
-                if payload is None:
-                    continue
-                recognized = True
-                if kind != "response_item":
-                    continue
-                visible = _visible_item(payload)
-                if (
-                    visible
-                    and payload.get("type") == "message"
-                    and payload.get("role") == "assistant"
-                ):
-                    latest = next(source_blocks(visible[0]))[1]
-            if not recognized:
-                raise TranscriptError(
-                    "Empty or unsupported transcript; expected a Codex JSONL rollout"
-                )
-    except OSError as exc:
-        raise TranscriptError(f"Cannot read transcript: {exc.strerror}") from exc
+    # _stream turns an OSError raised inside this block into TranscriptError with diagnostics.
+    with _stream(path, location) as stream:
+        for row, _ in _records(stream, complete_only=True, location=location):
+            if row is None:
+                continue
+            kind, payload = _record_payload(row)
+            if payload is None:
+                continue
+            recognized = True
+            if kind != "response_item":
+                continue
+            visible = _visible_item(payload)
+            if visible and payload.get("type") == "message" and payload.get("role") == "assistant":
+                latest = next(source_blocks(visible[0]))[1]
+        if not recognized:
+            raise TranscriptError("Empty or unsupported transcript; expected a Codex JSONL rollout")
     return latest
