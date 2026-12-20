@@ -632,10 +632,20 @@ def test_unmute_reports_the_other_scope_until_reviews_resume(
     if omit_cwd:
         del reply["cwd"]
     stop = {**event, "hook_event_name": "Stop", "transcript_path": str(transcript)}
-    result = hook(monkeypatch, capsys, reply)
-    assert result["continue"] is False
-    assert f"still muted by the {remaining}" in result["systemMessage"]
-    assert f"`{second}`" in result["systemMessage"]
+    hint = " from a session that reports the project working directory" if omit_cwd else ""
+    expected = {
+        "continue": False,
+        "systemMessage": (
+            f"You Should Know is still muted by the {remaining} in this session. "
+            f"Use `{second}`{hint} to remove it."
+        ),
+    }
+    assert hook(monkeypatch, capsys, reply) == expected
+    # No selected-scope mute remains; repeating the command must not claim it removed one.
+    assert hook(monkeypatch, capsys, reply) == expected
+    if omit_cwd:
+        missing_cwd = hook(monkeypatch, capsys, {**reply, "prompt": second})
+        assert missing_cwd["systemMessage"] == "You Should Know: project control needs cwd."
     assert hook(monkeypatch, capsys, stop) == {}  # Unstubbed review would fail here.
 
     result = hook(monkeypatch, capsys, {**event, "prompt": second})

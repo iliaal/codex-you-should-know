@@ -660,13 +660,18 @@ def reply(
         else:
             still_muted = state.unmute(session_id, cwd, project=project)
             if still_muted:
-                removed, remaining = ("project", "session") if project else ("session", "project")
+                remaining = "session" if project else "project"
                 command = "ysk on" if project else "ysk on project"
+                hint = (
+                    " from a session that reports the project working directory"
+                    if not project and not cwd
+                    else ""
+                )
                 return {
                     "continue": False,
                     "systemMessage": (
-                        f"You Should Know removed the {removed} mute. This session is still "
-                        f"muted by the {remaining} mute. Use `{command}` to remove it."
+                        f"You Should Know is still muted by the {remaining} mute in this session. "
+                        f"Use `{command}`{hint} to remove it."
                     ),
                 }
             action_word = "enabled"
