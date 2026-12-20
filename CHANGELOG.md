@@ -1,6 +1,11 @@
 # Changelog
 
 ## [Unreleased]
+### Fixed
+
+- Marking a queued note known or dismissed also removes its pending alert.
+  The next notification hook remains read-only if there is nothing else to show.
+
 ### Performance
 
 - Skip reading and hashing all retained session IDs during Stop and status

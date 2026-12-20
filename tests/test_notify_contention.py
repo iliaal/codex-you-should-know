@@ -148,3 +148,45 @@ def test_notify_leaves_database_without_queue_unmigrated(tmp_path, monkeypatch, 
         assert cli.main(["--data-dir", str(directory), "notify"]) == 0
         assert json.loads(capsys.readouterr().out) == {}
         assert path.read_bytes() == contents
+
+
+@pytest.mark.parametrize("action", ["know", "dismiss"])
+def test_resolving_queued_note_leaves_next_notify_read_only(tmp_path, monkeypatch, capsys, action):
+    monkeypatch.delenv("YSK_REVIEWER_ACTIVE", raising=False)
+    monkeypatch.setattr(cli, "noninteractive_host", lambda: False)
+    args = ["--data-dir", str(tmp_path)]
+    with closing(State(tmp_path)) as state:
+        note = Finding("lost settings", "Settings deleted.", "Restore them.", ["Deleted."])
+        identifier = state.save("new", note, time.time(), notify=True)
+        assert identifier is not None
+        state.queue_error("other", "Another session's message")
+        assert State.peek_notifications(tmp_path, "new")
+
+        assert cli.main([*args, action, identifier]) == 0
+        status = "known" if action == "know" else "dismissed"
+        assert json.loads(capsys.readouterr().out)["status"] == status
+
+        connection = state.connection
+        version = connection.execute("PRAGMA data_version").fetchone()[0]
+        monkeypatch.setattr("sys.stdin", io.StringIO(EVENT))
+        assert cli.main([*args, "notify"]) == 0
+        assert json.loads(capsys.readouterr().out) == {}
+        assert connection.execute("PRAGMA data_version").fetchone()[0] == version
+        assert "PostToolUse:notify" not in state.diagnostics()["hooks"].get("new", {})
+        assert state.has_notifications("other")
+
+
+def test_resolving_queued_note_keeps_unrelated_notifications(tmp_path):
+    with closing(State(tmp_path)) as state:
+        first = Finding("first", "First note.", "Review it.", ["First."])
+        second = Finding("second", "Second note.", "Review it.", ["Second."])
+        first_id = state.save("new", first, 100, notify=True)
+        second_id = state.save("new", second, 101, notify=True)
+        state.queue_error("new", "Another alert")
+        assert first_id is not None and second_id is not None
+
+        state.mark(first_id, "dismissed")
+        assert state.deliver("new") == (
+            [{"note": state.note(second_id)}, {"message": "Another alert"}],
+            None,
+        )
