@@ -952,10 +952,14 @@ class State:
         if status not in {"known", "dismissed"}:
             raise ValueError("Invalid note status")
         with self._transaction():
-            self.note(identifier)
+            note = self.note(identifier)
             self.connection.execute(
                 "UPDATE notes SET status = ?, touched_at = ? WHERE id = ?",
                 (status, time.time(), identifier),
+            )
+            self.connection.execute(
+                "DELETE FROM notifications WHERE session_id = ? AND note_id = ?",
+                (note["session_id"], identifier),
             )
             self.connection.execute("DELETE FROM interactions WHERE note_id = ?", (identifier,))
             self.connection.execute("DELETE FROM reminders WHERE note_id = ?", (identifier,))
