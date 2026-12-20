@@ -560,14 +560,17 @@ class State:
                 (session_id, event, now),
             )
 
-    def muted(self, session_id: str, cwd: str = "") -> bool:
-        """Use explicit cwd or the last recorded path; without either, check session mutes only."""
+    def _mute_project(self, session_id: str, cwd: str) -> str:
         if not cwd:
             row = self.connection.execute(
                 "SELECT cwd FROM sessions WHERE session_id = ?", (session_id,)
             ).fetchone()
             cwd = row["cwd"] if row is not None else ""
-        project = str(Path(cwd).resolve()) if cwd else ""
+        return str(Path(cwd).resolve()) if cwd else ""
+
+    def muted(self, session_id: str, cwd: str = "") -> bool:
+        """Use explicit cwd or the last recorded path; without either, check session mutes only."""
+        project = self._mute_project(session_id, cwd)
         with self.connection:
             cursor = self.connection.execute(
                 "UPDATE mutes SET touched_at = ? WHERE (scope = 'session' AND target = ?) "
@@ -588,7 +591,8 @@ class State:
             )
             self.connection.execute("DELETE FROM interactions WHERE session_id = ?", (session_id,))
 
-    def unmute(self, session_id: str, cwd: str = "", project: bool = False) -> None:
+    def unmute(self, session_id: str, cwd: str = "", project: bool = False) -> bool:
+        """Remove one mute and report whether the other still applies to this session."""
         if project and not cwd:
             raise ValueError("Project mute requires a working directory")
         target = str(Path(cwd).resolve()) if project else session_id
@@ -596,6 +600,16 @@ class State:
             self.connection.execute(
                 "DELETE FROM mutes WHERE scope = ? AND target = ?",
                 ("project" if project else "session", target),
+            )
+            remaining_scope = "session" if project else "project"
+            remaining_target = session_id if project else self._mute_project(session_id, cwd)
+            return (
+                bool(remaining_target)
+                and self.connection.execute(
+                    "SELECT 1 FROM mutes WHERE scope = ? AND target = ?",
+                    (remaining_scope, remaining_target),
+                ).fetchone()
+                is not None
             )
 
     @staticmethod

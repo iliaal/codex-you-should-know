@@ -658,7 +658,17 @@ def reply(
             state.mute(session_id, cwd, project=project)
             action_word = "muted"
         else:
-            state.unmute(session_id, cwd, project=project)
+            still_muted = state.unmute(session_id, cwd, project=project)
+            if still_muted:
+                removed, remaining = ("project", "session") if project else ("session", "project")
+                command = "ysk on" if project else "ysk on project"
+                return {
+                    "continue": False,
+                    "systemMessage": (
+                        f"You Should Know removed the {removed} mute. This session is still "
+                        f"muted by the {remaining} mute. Use `{command}` to remove it."
+                    ),
+                }
             action_word = "enabled"
         scope = f"project {cwd}" if project else "this session"
         return {"continue": False, "systemMessage": f"You Should Know {action_word} for {scope}."}
