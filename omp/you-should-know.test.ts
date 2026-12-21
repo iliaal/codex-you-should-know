@@ -848,4 +848,61 @@ describe("omp You Should Know extension", () => {
 			).toBe(true);
 		}
 	});
+
+	test("returning to main with pending refresh collapses into pending Stop (one Stop, one active) and runs one active without Stop", async () => {
+		for (const withPendingStop of [true, false]) {
+			const deferreds: DeferredChild[] = [];
+			const customRunner: ChildRunner = request => {
+				let resolve!: (res: ChildResult) => void;
+				const promise = new Promise<ChildResult>(r => { resolve = r; });
+				const entry: DeferredChild = { request, killed: false, resolve };
+				deferreds.push(entry);
+				return {
+					promise,
+					kill() {
+						entry.killed = true;
+						resolve({ exitCode: null, stdout: "", stderr: "", timedOut: false, killed: true });
+					},
+				};
+			};
+			const h = createHarness(() => okJson({}), { customRunner });
+			const start = h.emit("session_start");
+			await h.flush();
+			deferreds[0]!.resolve(okJson({ notes: [], notices: [] }));
+			await start;
+
+			for (let i = 0; i < 6; i += 1) await h.emit("tool_result", { toolCallId: `t${i}`, isError: false });
+			await h.emit("turn_end");
+			await h.flush();
+			expect(deferreds).toHaveLength(2);
+
+			await h.emit("agent_view_changed", { agentId: "0-Explore", previousAgentId: undefined, sessionId: "sub" });
+			if (withPendingStop) {
+				await h.emit("tool_result", { toolCallId: "t-sub", isError: false });
+				await h.emit("turn_end");
+				await h.emit("agent_end", { willContinue: false });
+			}
+			deferreds[1]!.resolve(okJson({ status: withPendingStop ? "pending" : "finding", note: { id: "pt-1" } }));
+			await h.flush();
+			expect(deferreds).toHaveLength(2);
+
+			await h.emit("agent_view_changed", { agentId: undefined, previousAgentId: "0-Explore", sessionId: "sess-1" });
+			await h.flush();
+			const expectedSummary = withPendingStop ? "Published by Stop." : "Published by PostToolUse.";
+			for (let i = 2; i < deferreds.length; i += 1) {
+				const req = deferreds[i]!.request;
+				deferreds[i]!.resolve(
+					req.args.includes("active")
+						? okJson({ notes: [{ id: "n-after", topic: "t", summary: expectedSummary, expanded: false }], notices: [] })
+						: okJson({ status: "finding", note: { id: "n-after" } }),
+				);
+				await h.flush();
+			}
+			const afterReturn = deferreds
+				.slice(2)
+				.map(d => (d.request.args.includes("active") ? "active" : JSON.parse(d.request.stdin!).hook_event_name));
+			expect(afterReturn).toEqual(withPendingStop ? ["Stop", "active"] : ["active"]);
+			expect(h.renderBand(80)?.[0]).toBe(`Heads up · ${expectedSummary}`);
+		}
+	});
 });

@@ -328,6 +328,7 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 		let pendingTools = 0;
 		let pendingStop = false;
 		let pendingRefresh = false;
+		let refreshInFlight: Promise<void> | null = null;
 		let ignoredInARow = 0;
 		let skip = new Set<string>();
 		let currentNote: ActiveNote | null = null;
@@ -431,18 +432,30 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 			return active;
 		};
 
-		const refreshBand = async (ctx: ExtensionContext, gen: number): Promise<void> => {
-			if (!isActiveContext(ctx) || gen !== generation) return;
-			if (subagentFocused) {
-				pendingRefresh = true;
-				return;
-			}
-			const seq = ++refreshSeq;
-			const active = await fetchActive(ctx, true);
-			if (gen !== generation || seq !== refreshSeq || !active) return;
-			for (const notice of active.notices) ctx.ui.notify(notice, "warning");
-			currentNote = active.notes.find(note => !skip.has(note.id)) ?? null;
-			renderBand(ctx);
+		const refreshBand = (ctx: ExtensionContext, gen: number): Promise<void> => {
+			if (!isActiveContext(ctx) || gen !== generation) return Promise.resolve();
+			if (subagentFocused) { pendingRefresh = true; return Promise.resolve(); }
+			if (refreshInFlight !== null) { pendingRefresh = true; return refreshInFlight; }
+			const run = (async () => {
+				try {
+					do {
+						pendingRefresh = false;
+						const seq = ++refreshSeq;
+						const active = await fetchActive(ctx, true);
+						if (gen !== generation) return;
+						if (subagentFocused) { pendingRefresh = true; return; }
+						if (active && seq === refreshSeq) {
+							for (const notice of active.notices) ctx.ui.notify(notice, "warning");
+							currentNote = active.notes.find(note => !skip.has(note.id)) ?? null;
+							renderBand(ctx);
+						}
+					} while (pendingRefresh && gen === generation && !subagentFocused && isActiveContext(ctx));
+				} finally {
+					if (refreshInFlight === run) refreshInFlight = null;
+				}
+			})();
+			refreshInFlight = run;
+			return run;
 		};
 
 		const runAct = async (
@@ -645,18 +658,19 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 			} finally {
 				if (reviewToken === myToken) {
 					reviewInFlight = false;
-					if (queuedReview !== null && !subagentFocused && isActiveContext(ctx)) {
-						void drainReviewQueue(ctx, generation);
+					if (gen === generation && !subagentFocused && isActiveContext(ctx)) {
+						if (queuedReview !== null) void drainReviewQueue(ctx, generation);
+						else if (pendingRefresh) void refreshBand(ctx, generation);
 					}
 				}
 			}
 		};
 
-		const enqueueReview = (ctx: ExtensionContext, toolCount: number, isStop: boolean): void => {
+		const enqueueReview = (ctx: ExtensionContext, toolCount: number, isStop: boolean): boolean => {
 			const sessionId = ctx.sessionManager?.getSessionId?.();
 			const transcriptPath = ctx.sessionManager?.getSessionFile?.();
 			const leafId = getLeafId(ctx);
-			if (!sessionId || !transcriptPath || !leafId) return;
+			if (!sessionId || !transcriptPath || !leafId) return false;
 			queuedReview = {
 				toolCount: Math.min(MAX_TOOL_COUNT, (queuedReview?.toolCount ?? 0) + toolCount),
 				stop: Boolean(queuedReview?.stop || isStop),
@@ -666,6 +680,7 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 				cwd: ctx.cwd,
 			};
 			void drainReviewQueue(ctx, generation);
+			return true;
 		};
 
 		const resetSessionState = async (ctx: ExtensionContext, rebind: boolean, invalidateExisting: boolean): Promise<void> => {
@@ -683,6 +698,7 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 			pendingTools = 0;
 			pendingStop = false;
 			pendingRefresh = false;
+			refreshInFlight = null;
 			currentNote = null;
 			actionInFlight = false;
 			queuedReview = null;
@@ -756,6 +772,7 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 			pendingTools = 0;
 			pendingStop = false;
 			pendingRefresh = false;
+			refreshInFlight = null;
 			currentNote = null;
 			queuedReview = null;
 			if (isActiveContext(ctx)) ctx.ui.setWidget(WIDGET_KEY, undefined);
@@ -773,13 +790,11 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 				subagentFocused = false;
 				renderBand(ctx);
 				if (!wasFocused) return;
-				const shouldRefresh = pendingRefresh;
 				const shouldStop = pendingStop;
-				pendingRefresh = false;
 				pendingStop = false;
-				if (shouldRefresh) void refreshBand(ctx, generation);
-				if (shouldStop) enqueueReview(ctx, 0, true);
-				else if (queuedReview !== null) void drainReviewQueue(ctx, generation);
+				const willReview = shouldStop ? enqueueReview(ctx, 0, true) : queuedReview !== null;
+				if (!shouldStop && queuedReview !== null) void drainReviewQueue(ctx, generation);
+				if (!willReview && pendingRefresh) void refreshBand(ctx, generation);
 			}
 		}, undefined));
 		pi.on("tool_result", (event, ctx) => {
