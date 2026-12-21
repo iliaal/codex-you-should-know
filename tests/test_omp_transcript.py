@@ -1,0 +1,646 @@
+"""Synthetic omp session transcript fixtures; no captured user conversations."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from you_should_know.assessment import AssessmentError, parse_finding
+from you_should_know.transcript import (
+    TranscriptChanged,
+    TranscriptError,
+    TranscriptFormatError,
+    TranscriptUnavailable,
+    last_assistant_message,
+    read_since_snapshot,
+    read_snapshot,
+    read_transcript,
+)
+
+
+def make_title_slot(title: str = "") -> str:
+    payload = {
+        "type": "title",
+        "v": 1,
+        "title": title,
+        "updatedAt": "2026-12-20T00:00:00.000Z",
+        "pad": "",
+    }
+    base = json.dumps(payload, separators=(",", ":"))
+    pad_len = max(0, 255 - len(base))
+    payload["pad"] = " " * pad_len
+    line = json.dumps(payload, separators=(",", ":")) + "\n"
+    assert len(line.encode("utf-8")) == 256
+    return line
+
+
+def make_header(session_id: str = "sess-omp-1", cwd: str = "/tmp/project") -> dict:
+    return {
+        "type": "session",
+        "version": 3,
+        "id": session_id,
+        "timestamp": "2026-12-20T00:00:00.000Z",
+        "cwd": cwd,
+    }
+
+
+def write_omp_session(
+    path: Path,
+    entries: list[dict],
+    *,
+    include_title: bool = True,
+    session_id: str = "sess-omp-1",
+    tail: str = "",
+) -> Path:
+    parts: list[str] = []
+    if include_title:
+        parts.append(make_title_slot())
+    parts.append(json.dumps(make_header(session_id), separators=(",", ":")) + "\n")
+    for entry in entries:
+        parts.append(json.dumps(entry, separators=(",", ":")) + "\n")
+    if tail:
+        parts.append(tail)
+    path.write_text("".join(parts), encoding="utf-8")
+    return path
+
+
+def user_entry(
+    entry_id: str,
+    parent_id: str | None,
+    text: str,
+    *,
+    attribution: str | None = None,
+    as_blocks: bool = True,
+) -> dict:
+    message: dict = {
+        "role": "user",
+        "content": [{"type": "text", "text": text}] if as_blocks else text,
+        "timestamp": 1700000000000,
+    }
+    if attribution is not None:
+        message["attribution"] = attribution
+    return {
+        "type": "message",
+        "id": entry_id,
+        "parentId": parent_id,
+        "timestamp": "2026-12-20T00:00:01.000Z",
+        "message": message,
+    }
+
+
+def assistant_entry(
+    entry_id: str,
+    parent_id: str | None,
+    content: list[dict] | str,
+    *,
+    stop_reason: str = "stop",
+) -> dict:
+    return {
+        "type": "message",
+        "id": entry_id,
+        "parentId": parent_id,
+        "timestamp": "2026-12-20T00:00:02.000Z",
+        "message": {
+            "role": "assistant",
+            "content": content,
+            "stopReason": stop_reason,
+            "timestamp": 1700000000001,
+        },
+    }
+
+
+def tool_result_entry(
+    entry_id: str,
+    parent_id: str | None,
+    call_id: str,
+    text: str,
+    *,
+    tool_name: str = "write",
+    is_error: bool = False,
+) -> dict:
+    return {
+        "type": "message",
+        "id": entry_id,
+        "parentId": parent_id,
+        "timestamp": "2026-12-20T00:00:03.000Z",
+        "message": {
+            "role": "toolResult",
+            "toolCallId": call_id,
+            "toolName": tool_name,
+            "content": [{"type": "text", "text": text}],
+            "isError": is_error,
+            "timestamp": 1700000000002,
+        },
+    }
+
+
+@pytest.mark.parametrize("include_title", [True, False])
+def test_omp_reads_title_slot_and_legacy_header_with_tool_frames(
+    tmp_path: Path, include_title: bool
+) -> None:
+    path = write_omp_session(
+        tmp_path / "session.jsonl",
+        [
+            user_entry("e1", None, "Keep existing settings when adding dark_mode."),
+            assistant_entry(
+                "e2",
+                "e1",
+                [
+                    {"type": "thinking", "thinking": "INTERNAL_THINKING_SECRET"},
+                    {"type": "text", "text": "Updating settings now."},
+                    {
+                        "type": "toolCall",
+                        "id": "tc1",
+                        "name": "write",
+                        "arguments": {"path": "settings.json", "content": '{"dark_mode":true}'},
+                    },
+                ],
+                stop_reason="toolUse",
+            ),
+            tool_result_entry(
+                "e3", "e2", "tc1", "Wrote settings.json (overwrote 4 keys).", is_error=False
+            ),
+            assistant_entry(
+                "e4",
+                "e3",
+                [{"type": "text", "text": "Done, added dark_mode."}],
+                stop_reason="stop",
+            ),
+        ],
+        include_title=include_title,
+    )
+    rendered = read_transcript(path, reader="omp", leaf_id="e4")
+    assert "INTERNAL_THINKING_SECRET" not in rendered
+    assert rendered == (
+        "[user; chars=45]\nKeep existing settings when adding dark_mode.\n\n"
+        "[assistant; chars=22]\nUpdating settings now.\n\n"
+        "[tool call: write; id=tc1; chars=60]\n"
+        '{"path": "settings.json", "content": "{\\"dark_mode\\":true}"}\n\n'
+        "[tool result: id=tc1; chars=39]\nWrote settings.json (overwrote 4 keys).\n\n"
+        "[assistant final; chars=22]\nDone, added dark_mode."
+    )
+
+
+def test_omp_agent_attribution_custom_messages_thinking_and_error_tool_results(
+    tmp_path: Path,
+) -> None:
+    path = write_omp_session(
+        tmp_path / "session.jsonl",
+        [
+            user_entry("e1", None, "Human prompt text.", attribution=None, as_blocks=False),
+            user_entry("e2", "e1", "Agent injected steering.", attribution="agent"),
+            {
+                "type": "custom_message",
+                "id": "e3",
+                "parentId": "e2",
+                "timestamp": "2026-12-20T00:00:01.500Z",
+                "customType": "plan-note",
+                "content": "Visible extension context.",
+                "display": True,
+                "attribution": "agent",
+            },
+            {
+                "type": "custom_message",
+                "id": "e4",
+                "parentId": "e3",
+                "timestamp": "2026-12-20T00:00:01.600Z",
+                "customType": "hidden-note",
+                "content": "HIDDEN_CUSTOM_SECRET",
+                "display": False,
+                "attribution": "agent",
+            },
+            {
+                "type": "custom_message",
+                "id": "e5",
+                "parentId": "e4",
+                "timestamp": "2026-12-20T00:00:01.700Z",
+                "customType": "ui-only",
+                "content": "EXCLUDED_FROM_CONTEXT_SECRET",
+                "display": True,
+                "excludeFromContext": True,
+                "attribution": "user",
+            },
+            {
+                "type": "message",
+                "id": "e6",
+                "parentId": "e5",
+                "timestamp": "2026-12-20T00:00:01.800Z",
+                "message": {
+                    "role": "custom",
+                    "customType": "skill-prompt",
+                    "content": "Displayed custom role message.",
+                    "display": True,
+                    "attribution": "user",
+                    "timestamp": 1700000000005,
+                },
+            },
+            assistant_entry(
+                "e7",
+                "e6",
+                [
+                    {"type": "thinking", "thinking": "SECRET_THOUGHT"},
+                    {"type": "redactedThinking", "data": "SECRET_REDACTED"},
+                    {"type": "image", "data": "SECRET_IMG", "mimeType": "image/png"},
+                    {"type": "text", "text": "Running check."},
+                ],
+                stop_reason="toolUse",
+            ),
+            tool_result_entry(
+                "e8", "e7", "tc-err", "Permission denied writing /etc/hosts", is_error=True
+            ),
+        ],
+    )
+    unknown: dict[str, int] = {}
+    rendered, _ = read_snapshot(path, reader="omp", leaf_id="e8", unknown_types=unknown)
+    assert unknown == {}
+    assert "HIDDEN_CUSTOM_SECRET" not in rendered
+    assert "EXCLUDED_FROM_CONTEXT_SECRET" not in rendered
+    assert "SECRET_THOUGHT" not in rendered
+    assert "SECRET_REDACTED" not in rendered
+    assert "SECRET_IMG" not in rendered
+    assert "[user; chars=18]\nHuman prompt text." in rendered
+    assert "[agent-injected; chars=24]\nAgent injected steering." in rendered
+    assert "[user; chars=24]\nAgent injected steering." not in rendered
+    assert (
+        "[extension message: plan-note; attribution=agent; chars=26]\nVisible extension context."
+        in rendered
+    )
+    assert (
+        "[extension message: skill-prompt; attribution=user; chars=30]\n"
+        "Displayed custom role message." in rendered
+    )
+    assert "[tool result: id=tc-err; chars=36]\nPermission denied writing /etc/hosts" in rendered
+
+    # Custom extension messages cannot satisfy tool-result evidence requirements.
+    with pytest.raises(AssessmentError, match="tool-result"):
+        parse_finding(
+            {
+                "no_finding": None,
+                "finding": {
+                    "topic": "custom message quote only",
+                    "summary": "Custom message cannot be tool evidence.",
+                    "explanation": "Quotes only extension context.",
+                    "evidence": ["Visible extension context."],
+                    "agent_still_working": False,
+                    "assistant_claim": False,
+                },
+            },
+            rendered,
+        )
+    # Error tool results DO satisfy tool-result evidence requirements.
+    finding = parse_finding(
+        {
+            "no_finding": None,
+            "finding": {
+                "topic": "hosts write failed",
+                "summary": "Writing /etc/hosts failed with permission denied.",
+                "explanation": "Tool returned an error.",
+                "evidence": ["Permission denied writing /etc/hosts"],
+                "agent_still_working": False,
+                "assistant_claim": False,
+            },
+        },
+        rendered,
+    )
+    assert finding is not None
+
+
+def test_omp_unknown_entry_types_and_roles_are_counted_while_known_skipped_are_silent(
+    tmp_path: Path,
+) -> None:
+    entries: list[dict] = [
+        {"type": "model_change", "id": "s1", "parentId": None, "model": "anthropic/claude"},
+        {"type": "thinking_level_change", "id": "s2", "parentId": "s1", "thinkingLevel": "high"},
+        {"type": "model_usage", "id": "s3", "parentId": "s2", "purpose": "title"},
+        {"type": "service_tier_change", "id": "s4", "parentId": "s3", "serviceTier": None},
+        {"type": "model_preset", "id": "s5", "parentId": "s4", "preset": None},
+        {"type": "sampling_change", "id": "s6", "parentId": "s5", "sampling": {}},
+        {"type": "compaction", "id": "s7", "parentId": "s6", "summary": "old"},
+        {"type": "branch_summary", "id": "s8", "parentId": "s7", "summary": "branch"},
+        {"type": "custom", "id": "s9", "parentId": "s8", "customType": "ext", "data": {}},
+        {"type": "label", "id": "s10", "parentId": "s9", "targetId": "s1", "label": "pin"},
+        {"type": "title_change", "id": "s11", "parentId": "s10", "title": "t", "source": "auto"},
+        {"type": "ttsr_injection", "id": "s12", "parentId": "s11", "injectedRules": []},
+        {"type": "credential_pin", "id": "s13", "parentId": "s12", "provider": "x", "hash": "h"},
+        {"type": "session_init", "id": "s14", "parentId": "s13", "systemPrompt": []},
+        {"type": "mode_change", "id": "s15", "parentId": "s14", "mode": "none"},
+    ]
+    prev = "s15"
+    for idx, role in enumerate(
+        (
+            "developer",
+            "bashExecution",
+            "pythonExecution",
+            "hookMessage",
+            "fileMention",
+            "branchSummary",
+            "compactionSummary",
+        )
+    ):
+        eid = f"r{idx}"
+        entries.append(
+            {
+                "type": "message",
+                "id": eid,
+                "parentId": prev,
+                "message": {"role": role, "content": "x"},
+            }
+        )
+        prev = eid
+    entries.extend(
+        [
+            {"type": "future_widget", "id": "u1", "parentId": prev},
+            {"id": "u2", "parentId": "u1"},
+            {
+                "type": "message",
+                "id": "u3",
+                "parentId": "u2",
+                "message": {"role": "futureRole", "content": "ignored"},
+            },
+            user_entry("m1", "u3", "Check my settings."),
+            tool_result_entry("m2", "m1", "c1", "settings overwritten"),
+        ]
+    )
+    path = write_omp_session(tmp_path / "unknowns.jsonl", entries)
+    unknown: dict[str, int] = {}
+    rendered, _ = read_snapshot(path, reader="omp", leaf_id="m2", unknown_types=unknown)
+    assert unknown == {"future_widget": 1, "<missing>": 1, "message:futureRole": 1}
+    assert "Check my settings." in rendered
+    assert "settings overwritten" in rendered
+
+
+def test_omp_active_branch_excludes_abandoned_branch_and_pre_reset_entries(
+    tmp_path: Path,
+) -> None:
+    path = write_omp_session(
+        tmp_path / "branched.jsonl",
+        [
+            user_entry("r1", None, "PRE_CLEAR_TEXT"),
+            user_entry("abandoned1", "r1", "ABANDONED_BRANCH_TEXT"),
+            {"type": "reset_boundary", "id": "clr1", "parentId": "r1"},
+            user_entry("live1", "clr1", "LIVE_BRANCH_TEXT"),
+            tool_result_entry("live2", "live1", "c1", "LIVE_TOOL_OUTPUT"),
+            user_entry("alt1", "clr1", "ALT_BRANCH_TEXT"),
+            tool_result_entry("alt2", "alt1", "c2", "ALT_TOOL_OUTPUT"),
+        ],
+    )
+    live_text = read_transcript(path, reader="omp", leaf_id="live2")
+    alt_text = read_transcript(path, reader="omp", leaf_id="alt2")
+    assert "LIVE_BRANCH_TEXT" in live_text
+    assert "LIVE_TOOL_OUTPUT" in live_text
+    assert "PRE_CLEAR_TEXT" not in live_text
+    assert "ABANDONED_BRANCH_TEXT" not in live_text
+    assert "ALT_BRANCH_TEXT" not in live_text
+    assert "ALT_BRANCH_TEXT" in alt_text
+    assert "LIVE_BRANCH_TEXT" not in alt_text
+    assert live_text != alt_text
+
+
+def test_omp_unreadable_file_and_missing_leaf_raise_transcript_unavailable(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(TranscriptUnavailable):
+        read_snapshot(tmp_path / "missing.jsonl", reader="omp", leaf_id="e1")
+    with pytest.raises(TranscriptUnavailable):
+        read_snapshot(tmp_path, reader="omp", leaf_id="e1")
+
+    valid = write_omp_session(tmp_path / "valid.jsonl", [user_entry("e1", None, "Hello")])
+    with pytest.raises(TranscriptUnavailable, match="not found"):
+        read_snapshot(valid, reader="omp", leaf_id="missing-leaf")
+
+    if os.geteuid() != 0:
+        unreadable = write_omp_session(tmp_path / "denied.jsonl", [user_entry("e1", None, "Hello")])
+        unreadable.chmod(0)
+        try:
+            with pytest.raises(TranscriptUnavailable):
+                read_snapshot(unreadable, reader="omp", leaf_id="e1")
+        finally:
+            unreadable.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "not json at all\n",
+        '{"type":"session_meta","payload":{"cli_version":"0.162.1"}}\n',
+        '{"type":"other","id":"1"}\n',
+        make_title_slot()
+        + '{"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":"hi"}}\n',
+        make_title_slot(),
+        '{"type":"session","version":3}\n',
+        '["not-an-object"]\n',
+    ],
+)
+def test_omp_rejects_malformed_wrong_header_and_codex_rollout(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "bad.jsonl"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(TranscriptFormatError):
+        read_snapshot(path, reader="omp", leaf_id="e1")
+
+
+def test_omp_rejects_malformed_completed_line_cycle_missing_ancestor_and_tolerates_incomplete_tail(
+    tmp_path: Path,
+) -> None:
+    malformed = write_omp_session(
+        tmp_path / "malformed.jsonl",
+        [user_entry("e1", None, "Hello")],
+        tail="{broken json\n",
+    )
+    with pytest.raises(TranscriptFormatError, match="Invalid JSONL"):
+        read_snapshot(malformed, reader="omp", leaf_id="e1")
+
+    cycle = write_omp_session(
+        tmp_path / "cycle.jsonl",
+        [
+            user_entry("a", "b", "First"),
+            user_entry("b", "a", "Second"),
+        ],
+    )
+    with pytest.raises(TranscriptFormatError, match="cycle"):
+        read_snapshot(cycle, reader="omp", leaf_id="b")
+
+    missing_ancestor = write_omp_session(
+        tmp_path / "orphan.jsonl",
+        [user_entry("child", "gone-parent", "Orphan")],
+    )
+    with pytest.raises(TranscriptFormatError, match="Missing ancestor"):
+        read_snapshot(missing_ancestor, reader="omp", leaf_id="child")
+
+    incomplete = write_omp_session(
+        tmp_path / "incomplete.jsonl",
+        [user_entry("e1", None, "Complete message")],
+        tail='{"type":"message","id":"e2","parentId":"e1"',
+    )
+    checkpoint: dict[str, str] = {}
+    rendered, cursor = read_snapshot(incomplete, reader="omp", leaf_id="e1", checkpoint=checkpoint)
+    assert "Complete message" in rendered
+    assert "[Incomplete final transcript record omitted]" in rendered
+    assert cursor < incomplete.stat().st_size
+
+
+def test_omp_checkpoint_branch_divergence_reset_and_same_branch_advance(tmp_path: Path) -> None:
+    path = write_omp_session(
+        tmp_path / "ckpt.jsonl",
+        [
+            user_entry("e1", None, "Preserve settings."),
+            tool_result_entry("e2", "e1", "c1", "Overwrote settings.json"),
+        ],
+    )
+    checkpoint: dict[str, str] = {}
+    _, offset = read_snapshot(path, reader="omp", leaf_id="e2", checkpoint=checkpoint)
+    assert checkpoint["leaf_id"] == "e2"
+    assert checkpoint["boundary_id"] == ""
+
+    # Append a turn on the SAME branch -> adopted and visible in delta.
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(
+                assistant_entry("e3", "e2", [{"type": "text", "text": "Restored settings."}]),
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+    updated: dict[str, str] = {}
+    delta, _ = read_since_snapshot(
+        path,
+        offset,
+        reader="omp",
+        leaf_id="e2",
+        expected_checkpoint=checkpoint,
+        checkpoint=updated,
+        adopt_advanced_leaf=True,
+    )
+    assert "Restored settings." in delta
+    assert "Preserve settings." not in delta
+    assert updated["leaf_id"] == "e3"
+
+    # Append a sibling branch off e1 (does NOT contain e2) -> TranscriptChanged.
+    branch_path = write_omp_session(
+        tmp_path / "diverge.jsonl",
+        [
+            user_entry("e1", None, "Preserve settings."),
+            tool_result_entry("e2", "e1", "c1", "Overwrote settings.json"),
+        ],
+    )
+    ckpt2: dict[str, str] = {}
+    _, off2 = read_snapshot(branch_path, reader="omp", leaf_id="e2", checkpoint=ckpt2)
+    with branch_path.open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(user_entry("e3_other", "e1", "Different branch"), separators=(",", ":"))
+            + "\n"
+        )
+    with pytest.raises(TranscriptChanged):
+        read_since_snapshot(
+            branch_path,
+            off2,
+            reader="omp",
+            leaf_id="e3_other",
+            expected_checkpoint=ckpt2,
+            adopt_advanced_leaf=True,
+        )
+    with pytest.raises(TranscriptChanged):
+        read_since_snapshot(
+            branch_path,
+            off2,
+            reader="omp",
+            leaf_id="e2",
+            expected_checkpoint=ckpt2,
+            adopt_advanced_leaf=True,
+        )
+
+    # Append /clear reset_boundary after e2 -> TranscriptChanged even with unchanged prefix!
+    clear_path = write_omp_session(
+        tmp_path / "clear.jsonl",
+        [
+            user_entry("e1", None, "Preserve settings."),
+            tool_result_entry("e2", "e1", "c1", "Overwrote settings.json"),
+        ],
+    )
+    ckpt3: dict[str, str] = {}
+    _, off3 = read_snapshot(clear_path, reader="omp", leaf_id="e2", checkpoint=ckpt3)
+    with clear_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"type": "reset_boundary", "id": "clr1", "parentId": "e2"}) + "\n")
+        handle.write(json.dumps(user_entry("e3", "clr1", "Fresh start")) + "\n")
+    with pytest.raises(TranscriptChanged):
+        read_since_snapshot(
+            clear_path,
+            off3,
+            reader="omp",
+            leaf_id="e3",
+            expected_checkpoint=ckpt3,
+            adopt_advanced_leaf=True,
+        )
+    with pytest.raises(TranscriptChanged):
+        read_since_snapshot(
+            clear_path,
+            off3,
+            reader="omp",
+            leaf_id="e2",
+            expected_checkpoint=ckpt3,
+            adopt_advanced_leaf=True,
+        )
+
+
+def test_omp_last_assistant_message_and_codex_reader_rejects_omp_file(tmp_path: Path) -> None:
+    path = write_omp_session(
+        tmp_path / "session.jsonl",
+        [
+            user_entry("e1", None, "Hello"),
+            assistant_entry("e2", "e1", [{"type": "text", "text": "Branch A reply"}]),
+            assistant_entry("e3", "e1", [{"type": "text", "text": "Branch B reply"}]),
+        ],
+    )
+    assert last_assistant_message(path, reader="omp", leaf_id="e2") == "Branch A reply"
+    assert last_assistant_message(path, reader="omp", leaf_id="e3") == "Branch B reply"
+    with pytest.raises(TranscriptError):
+        read_transcript(path)
+
+
+def test_omp_budget_prioritizes_real_users_over_agent_injected(tmp_path: Path) -> None:
+    entries: list[dict] = [
+        user_entry("u1", None, "REAL_USER_1"),
+        user_entry("u2", "u1", "REAL_USER_2"),
+        user_entry("u3", "u2", "REAL_USER_3"),
+    ]
+    prev = "u3"
+    for i in range(6):
+        aid = f"ag{i}"
+        entries.append(
+            user_entry(aid, prev, f"AGENT_INJECTED_{i} " + ("x" * 200), attribution="agent")
+        )
+        prev = aid
+    path = write_omp_session(tmp_path / "budget.jsonl", entries)
+    rendered = read_transcript(path, max_chars=500, reader="omp", leaf_id=prev)
+    assert "REAL_USER_1" in rendered
+    assert "REAL_USER_2" in rendered
+    assert "REAL_USER_3" in rendered
+
+
+def test_omp_adopt_advanced_leaf_ignores_preexisting_abandoned_sibling_after_leaf(
+    tmp_path: Path,
+) -> None:
+    path = write_omp_session(
+        tmp_path / "abandoned-tail.jsonl",
+        [
+            user_entry("e1", None, "Preserve settings."),
+            tool_result_entry("e2", "e1", "c1", "Overwrote settings.json"),
+            user_entry("abandoned", "e1", "Older abandoned sibling physically after e2"),
+        ],
+    )
+    checkpoint: dict[str, str] = {}
+    _, offset = read_snapshot(path, reader="omp", leaf_id="e2", checkpoint=checkpoint)
+    delta, cursor = read_since_snapshot(
+        path,
+        offset,
+        reader="omp",
+        leaf_id="e2",
+        expected_checkpoint=checkpoint,
+        adopt_advanced_leaf=True,
+    )
+    assert delta == ""
+    assert cursor == offset

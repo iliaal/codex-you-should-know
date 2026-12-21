@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 import time
-from collections.abc import Generator
+from collections.abc import Collection, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -13,6 +13,11 @@ from .config import Config
 
 if TYPE_CHECKING:
     from .assessment import Finding
+
+
+class StaleNoteError(ValueError):
+    """The target note does not exist or is no longer status 'new'."""
+
 
 # Increment when the initialization schema or its backfills change.
 _SCHEMA_VERSION = 1
@@ -280,7 +285,11 @@ class State:
     def close(self) -> None:
         self.connection.close()
 
-    def observe(self, session_id: str, is_tool: bool, cwd: str = "") -> Session:
+    def observe(
+        self, session_id: str, is_tool: bool, cwd: str = "", *, tool_count: int = 1
+    ) -> Session:
+        if is_tool and (type(tool_count) is not int or tool_count < 1):
+            raise ValueError("tool_count must be a positive integer")
         with self.connection:
             self.connection.execute(
                 "INSERT INTO sessions(session_id, touched_at, cwd) VALUES (?, ?, ?) "
@@ -290,7 +299,8 @@ class State:
             )
             if is_tool:
                 self.connection.execute(
-                    "UPDATE sessions SET events = events + 1 WHERE session_id = ?", (session_id,)
+                    "UPDATE sessions SET events = events + ? WHERE session_id = ?",
+                    (tool_count, session_id),
                 )
         return self.session(session_id)
 
@@ -948,21 +958,125 @@ class State:
             raise ValueError(f"Unknown note: {identifier}")
         return self._decode(row)
 
-    def mark(self, identifier: str, status: str) -> None:
+    def mark(self, identifier: str, status: str, *, require_new: bool = False) -> None:
         if status not in {"known", "dismissed"}:
             raise ValueError("Invalid note status")
         with self._transaction():
-            note = self.note(identifier)
+            row = self.connection.execute(
+                "SELECT * FROM notes WHERE id = ?", (identifier,)
+            ).fetchone()
+            if row is None:
+                if require_new:
+                    raise StaleNoteError(f"Unknown note: {identifier}")
+                raise ValueError(f"Unknown note: {identifier}")
+            if require_new and row["status"] != "new":
+                raise StaleNoteError(f"Note is no longer new: {identifier}")
             self.connection.execute(
                 "UPDATE notes SET status = ?, touched_at = ? WHERE id = ?",
                 (status, time.time(), identifier),
             )
             self.connection.execute(
                 "DELETE FROM notifications WHERE session_id = ? AND note_id = ?",
-                (note["session_id"], identifier),
+                (row["session_id"], identifier),
             )
             self.connection.execute("DELETE FROM interactions WHERE note_id = ?", (identifier,))
             self.connection.execute("DELETE FROM reminders WHERE note_id = ?", (identifier,))
+
+    def active_notes(
+        self, session_id: str, cwd: str = "", skip: Collection[str] = ()
+    ) -> dict[str, Any]:
+        if self.muted(session_id, cwd):
+            return {"notes": [], "notices": []}
+        skip_set = set(skip)
+        with self._transaction():
+            rows = self.connection.execute(
+                "SELECT notes.id, notes.topic, notes.summary, "
+                "coalesce(reminders.expanded, 0) AS expanded "
+                "FROM notes LEFT JOIN reminders ON reminders.note_id = notes.id "
+                "WHERE notes.session_id = ? AND notes.status = 'new' "
+                "ORDER BY notes.created_at ASC, notes.id ASC",
+                (session_id,),
+            ).fetchall()
+            notes = [
+                {
+                    "id": row["id"],
+                    "topic": row["topic"],
+                    "summary": row["summary"],
+                    "expanded": bool(row["expanded"]),
+                }
+                for row in rows
+                if row["id"] not in skip_set
+            ]
+            returned_ids = {note["id"] for note in notes}
+            notices: list[str] = []
+            remove_ids: list[int] = []
+            for row in self.connection.execute(
+                "SELECT id, note_id, message FROM notifications WHERE session_id = ? ORDER BY id",
+                (session_id,),
+            ):
+                if row["note_id"] is None:
+                    if row["message"] is not None:
+                        notices.append(row["message"])
+                    remove_ids.append(row["id"])
+                elif row["note_id"] in returned_ids:
+                    remove_ids.append(row["id"])
+            if remove_ids:
+                self.connection.executemany(
+                    "DELETE FROM notifications WHERE id = ?",
+                    [(item_id,) for item_id in remove_ids],
+                )
+        return {"notes": notes, "notices": notices}
+
+    def act_note(self, identifier: str, action: str) -> dict[str, Any]:
+        if action not in {"more", "known", "dismissed", "chat"}:
+            raise ValueError("Invalid note action")
+        if action in {"known", "dismissed"}:
+            self.mark(identifier, action, require_new=True)
+            note = self.note(identifier)
+            return {
+                "id": note["id"],
+                "topic": note["topic"],
+                "summary": note["summary"],
+                "status": note["status"],
+            }
+        with self._transaction():
+            row = self.connection.execute(
+                "SELECT * FROM notes WHERE id = ?", (identifier,)
+            ).fetchone()
+            if row is None:
+                raise StaleNoteError(f"Unknown note: {identifier}")
+            if row["status"] != "new":
+                raise StaleNoteError(f"Note is no longer new: {identifier}")
+            note = self._decode(row)
+            now = time.time()
+            self.connection.execute(
+                "UPDATE notes SET touched_at = ? WHERE id = ?", (now, identifier)
+            )
+            if action == "more":
+                self.connection.execute(
+                    "INSERT INTO reminders(session_id, note_id, expanded) VALUES (?, ?, 1) "
+                    "ON CONFLICT(note_id) DO UPDATE SET expanded = 1",
+                    (note["session_id"], identifier),
+                )
+                return {
+                    "id": note["id"],
+                    "summary": note["summary"],
+                    "explanation": note["explanation"],
+                    "evidence": note["evidence"],
+                }
+            self.connection.execute("DELETE FROM reminders WHERE note_id = ?", (identifier,))
+            self.connection.execute(
+                "DELETE FROM notifications WHERE session_id = ? AND note_id = ?",
+                (note["session_id"], identifier),
+            )
+            self.connection.execute("DELETE FROM interactions WHERE note_id = ?", (identifier,))
+            return {
+                "id": note["id"],
+                "topic": note["topic"],
+                "summary": note["summary"],
+                "explanation": note["explanation"],
+                "evidence": note["evidence"],
+            }
 
     def status(self, cwd: str | None = None) -> list[dict[str, Any]]:
         scope, params = self._cwd_filter(cwd)

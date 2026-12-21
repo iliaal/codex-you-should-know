@@ -1,4 +1,4 @@
-"""Read bounded, visible conversation text from Codex JSONL rollouts."""
+"""Read bounded, visible conversation text from Codex and omp JSONL sessions."""
 
 from __future__ import annotations
 
@@ -10,13 +10,14 @@ from collections import deque
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 _MAX_LINE_BYTES = 1_048_576
 _TRUNCATED = "\n[... content truncated ...]\n"
 _OMITTED = "[... earlier conversation omitted ...]"
 _INCOMPLETE = "[Incomplete final transcript record omitted]"
 _FINAL_ASSISTANT = "assistant final"
+_READERS = frozenset({"codex", "omp"})
 _ROLLOUT_TYPES = {
     "session_meta",
     "response_item",
@@ -27,19 +28,69 @@ _ROLLOUT_TYPES = {
     "inter_agent_communication_metadata",
     "token_usage_record",
 }
+_OMP_SKIP_TYPES = frozenset(
+    {
+        "session",
+        "title",
+        "model_usage",
+        "thinking_level_change",
+        "model_change",
+        "service_tier_change",
+        "model_preset",
+        "sampling_change",
+        "compaction",
+        "branch_summary",
+        "reset_boundary",
+        "custom",
+        "label",
+        "title_change",
+        "ttsr_injection",
+        "credential_pin",
+        "session_init",
+        "mode_change",
+    }
+)
+_OMP_SKIP_ROLES = frozenset(
+    {
+        "developer",
+        "bashExecution",
+        "pythonExecution",
+        "hookMessage",
+        "fileMention",
+        "branchSummary",
+        "compactionSummary",
+    }
+)
 _FRAME = re.compile(r"^\[([^\n\]]+); chars=(\d+)\]\n", re.MULTILINE)
 
 
 class TranscriptError(ValueError):
-    """The supplied path is unreadable or is not a supported Codex rollout."""
+    """The supplied path is unreadable or is not a supported session transcript."""
 
     def __init__(self, message: str, *, diagnostics: dict[str, Any] | None = None):
         super().__init__(message)
         self.diagnostics = diagnostics or {}
 
 
+class TranscriptUnavailable(TranscriptError):
+    """The transcript file cannot be read or the requested leaf is not yet present."""
+
+
+class TranscriptFormatError(TranscriptError):
+    """The transcript file is malformed or is not a supported session format."""
+
+
 class TranscriptChanged(TranscriptError):
     """A saved cursor no longer identifies the reviewed transcript prefix."""
+
+
+class _OmpEntry(NamedTuple):
+    row: dict[str, Any]
+    entry_id: str
+    start: int
+    end: int
+    line_number: int
+    line_prefix: bytes | str | None
 
 
 def _location(path: Path) -> dict[str, Any]:
@@ -349,6 +400,530 @@ def _record_payload(row: dict) -> tuple[str, dict | None]:
     return kind, payload
 
 
+def _validate_reader(reader: str) -> None:
+    if reader not in _READERS:
+        raise ValueError(f"Unsupported transcript reader: {reader}")
+
+
+def _verify_snapshot(
+    path: Path,
+    stream: BinaryIO,
+    before: os.stat_result,
+    cursor: int,
+    expected_sha256: str,
+    incomplete_tail: bool,
+) -> None:
+    import hashlib
+
+    after = path.stat()
+    identity = (before.st_dev, before.st_ino)
+    if (after.st_dev, after.st_ino) != identity:
+        raise TranscriptChanged("Transcript file was replaced; review restarted")
+    if after.st_size > cursor and not incomplete_tail:
+        raise TranscriptError("Transcript advanced during snapshot validation")
+    # Same-size rewrites can share timestamps; validate the bytes unconditionally.
+    stream.seek(0)
+    digest = hashlib.sha256()
+    remaining = cursor
+    while remaining:
+        chunk = stream.read(min(remaining, _MAX_LINE_BYTES))
+        if not chunk:
+            raise TranscriptChanged("Transcript was truncated; review restarted")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    if digest.hexdigest() != expected_sha256:
+        raise TranscriptChanged("Transcript prefix changed; review restarted")
+    current = path.stat()
+    if (current.st_dev, current.st_ino) != identity:
+        raise TranscriptChanged("Transcript file was replaced; review restarted")
+    if (current.st_mtime_ns, current.st_ctime_ns, current.st_size) != (
+        after.st_mtime_ns,
+        after.st_ctime_ns,
+        after.st_size,
+    ):
+        raise TranscriptError("Transcript changed during snapshot validation")
+
+
+def _omp_text_content(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, list):
+        raise TranscriptFormatError("Unsupported omp content: expected text or content items")
+    text = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise TranscriptFormatError("Unsupported omp content item")
+        if item.get("type") == "text":
+            if not isinstance(item.get("text"), str):
+                raise TranscriptFormatError("Omp text item is missing its text field")
+            text.append(item["text"])
+    return "\n".join(text)
+
+
+def _omp_visible_frame(label: str, text: str) -> str:
+    try:
+        return _visible_frame(label, text)
+    except TranscriptError as error:
+        raise TranscriptFormatError(str(error)) from error
+
+
+def _omp_custom_message_frame(record: dict[str, Any]) -> tuple[str, bool, bool] | None:
+    if record.get("display") is not True or record.get("excludeFromContext") is True:
+        return None
+    if "content" not in record:
+        raise TranscriptFormatError("Omp custom message is missing its content field")
+    text = _omp_text_content(record["content"])
+    if not text:
+        return None
+    custom_type = record.get("customType")
+    if not isinstance(custom_type, str) or not custom_type:
+        custom_type = "unknown"
+    attribution = record.get("attribution")
+    if not isinstance(attribution, str) or not attribution:
+        attribution = "unknown"
+    label = f"extension message: {custom_type}; attribution={attribution}"
+    return _omp_visible_frame(label, text), False, False
+
+
+def _omp_visible_frames(
+    row: dict[str, Any], unknown: dict[str, int]
+) -> list[tuple[str, bool, bool]]:
+    kind = row.get("type")
+    if not isinstance(kind, str):
+        unknown["<missing>"] = unknown.get("<missing>", 0) + 1
+        return []
+    if kind in _OMP_SKIP_TYPES:
+        return []
+    if kind == "custom_message":
+        item = _omp_custom_message_frame(row)
+        return [item] if item is not None else []
+    if kind != "message":
+        unknown[kind] = unknown.get(kind, 0) + 1
+        return []
+    message = row.get("message")
+    if not isinstance(message, dict):
+        raise TranscriptFormatError("Omp message entry is missing its message object")
+    role = message.get("role")
+    if not isinstance(role, str) or not role:
+        unknown["message:<missing>"] = unknown.get("message:<missing>", 0) + 1
+        return []
+    if role in _OMP_SKIP_ROLES:
+        return []
+    if role == "custom":
+        item = _omp_custom_message_frame(message)
+        return [item] if item is not None else []
+    if role == "user":
+        if "content" not in message:
+            raise TranscriptFormatError("Omp user message is missing its content field")
+        text = _omp_text_content(message["content"])
+        if not text:
+            return []
+        if message.get("attribution") == "agent":
+            return [(_omp_visible_frame("agent-injected", text), False, False)]
+        return [(_omp_visible_frame("user", text), True, False)]
+    if role == "assistant":
+        if "content" not in message:
+            raise TranscriptFormatError("Omp assistant message is missing its content field")
+        content = message["content"]
+        if isinstance(content, str):
+            if not content:
+                return []
+            is_final = message.get("stopReason") == "stop"
+            label = _FINAL_ASSISTANT if is_final else "assistant"
+            return [(_omp_visible_frame(label, content), False, is_final)]
+        if not isinstance(content, list):
+            raise TranscriptFormatError("Unsupported omp assistant content")
+        for item in content:
+            if not isinstance(item, dict):
+                raise TranscriptFormatError("Unsupported omp assistant content item")
+        has_tool_call = any(item.get("type") == "toolCall" for item in content)
+        is_final = message.get("stopReason") == "stop" and not has_tool_call
+        assistant_label = _FINAL_ASSISTANT if is_final else "assistant"
+        frames: list[tuple[str, bool, bool]] = []
+        pending_text: list[str] = []
+
+        def flush_text() -> None:
+            if not pending_text:
+                return
+            joined = "\n".join(pending_text)
+            pending_text.clear()
+            if joined:
+                frames.append((_omp_visible_frame(assistant_label, joined), False, is_final))
+
+        for item in content:
+            item_type = item.get("type")
+            if item_type == "text":
+                if not isinstance(item.get("text"), str):
+                    raise TranscriptFormatError("Omp text item is missing its text field")
+                pending_text.append(item["text"])
+            elif item_type == "toolCall":
+                flush_text()
+                name = item.get("name")
+                if not isinstance(name, str) or not name:
+                    raise TranscriptFormatError("Omp toolCall is missing its name")
+                call_id = item.get("id")
+                if not isinstance(call_id, str) or not call_id:
+                    call_id = "unknown"
+                arguments = item.get("arguments", {})
+                if isinstance(arguments, str):
+                    args_text = arguments
+                else:
+                    args_text = json.dumps(arguments, ensure_ascii=False)
+                frames.append(
+                    (
+                        _omp_visible_frame(f"tool call: {name}; id={call_id}", args_text),
+                        False,
+                        False,
+                    )
+                )
+        flush_text()
+        return frames
+    if role == "toolResult":
+        if "content" not in message:
+            raise TranscriptFormatError("Omp toolResult is missing its content field")
+        text = _omp_text_content(message["content"])
+        if not text:
+            return []
+        call_id = message.get("toolCallId")
+        if not isinstance(call_id, str) or not call_id:
+            call_id = "unknown"
+        return [(_omp_visible_frame(f"tool result: id={call_id}", text), False, False)]
+    unknown[f"message:{role}"] = unknown.get(f"message:{role}", 0) + 1
+    return []
+
+
+def _omp_resolve_physical_leaf(
+    all_entries: list[_OmpEntry], entries_by_id: dict[str, _OmpEntry]
+) -> str | None:
+    if not all_entries:
+        return None
+    last = all_entries[-1]
+    if "activeLeafId" in last.row:
+        active = last.row["activeLeafId"]
+        if active is None:
+            return None
+        if isinstance(active, str) and (active == last.entry_id or active in entries_by_id):
+            return active
+        for entry in reversed(all_entries):
+            candidate = entry.row.get("activeLeafId", entry.entry_id)
+            if candidate == entry.entry_id:
+                return entry.entry_id
+        return None
+    return last.entry_id
+
+
+def _omp_walk_chain(
+    entries_by_id: dict[str, _OmpEntry],
+    target_id: str,
+    location: dict[str, Any],
+) -> tuple[list[_OmpEntry], str]:
+    if target_id not in entries_by_id:
+        raise TranscriptUnavailable(f"Leaf entry {target_id!r} not found in omp session")
+    chain: list[_OmpEntry] = []
+    seen: set[str] = set()
+    current = entries_by_id[target_id]
+    while True:
+        if current.entry_id in seen:
+            location["byte_offset"] = current.start
+            location["line_number"] = current.line_number
+            location["line_prefix"] = current.line_prefix
+            raise TranscriptFormatError(f"Parent cycle detected at entry {current.entry_id!r}")
+        seen.add(current.entry_id)
+        chain.append(current)
+        parent_id = current.row.get("parentId")
+        if parent_id is None:
+            break
+        if not isinstance(parent_id, str) or not parent_id:
+            location["byte_offset"] = current.start
+            location["line_number"] = current.line_number
+            location["line_prefix"] = current.line_prefix
+            raise TranscriptFormatError(f"Invalid parentId on entry {current.entry_id!r}")
+        if parent_id not in entries_by_id:
+            location["byte_offset"] = current.start
+            location["line_number"] = current.line_number
+            location["line_prefix"] = current.line_prefix
+            raise TranscriptFormatError(
+                f"Missing ancestor {parent_id!r} referenced by {current.entry_id!r}"
+            )
+        current = entries_by_id[parent_id]
+    chain.reverse()
+    boundary_index = -1
+    boundary_id = ""
+    for index, entry in enumerate(chain):
+        if entry.row.get("type") == "reset_boundary":
+            boundary_index = index
+            boundary_id = entry.entry_id
+    return chain[boundary_index + 1 :], boundary_id
+
+
+def _omp_parse_stream(
+    stream: BinaryIO,
+    *,
+    complete_only: bool,
+    location: dict[str, Any],
+    digest: Any = None,
+) -> tuple[list[_OmpEntry], dict[str, _OmpEntry], bool]:
+    raw_rows: list[tuple[dict[str, Any], int, int, int, bytes | str | None]] = []
+    incomplete_tail = False
+    try:
+        for row, marker in _records(
+            stream,
+            complete_only=complete_only,
+            location=location,
+            digest=digest,
+        ):
+            if row is None:
+                if marker == _INCOMPLETE:
+                    incomplete_tail = True
+                continue
+            raw_rows.append(
+                (
+                    row,
+                    location["byte_offset"],
+                    stream.tell(),
+                    location["line_number"],
+                    location["line_prefix"],
+                )
+            )
+    except TranscriptError as error:
+        if isinstance(error, (TranscriptChanged, TranscriptUnavailable, TranscriptFormatError)):
+            raise
+        raise TranscriptFormatError(str(error), diagnostics=error.diagnostics) from error
+    if not raw_rows:
+        raise TranscriptFormatError(
+            "Empty or unsupported transcript; expected an omp JSONL session"
+        )
+    first_row, first_start, _, first_line, first_prefix = raw_rows[0]
+    first_type = first_row.get("type")
+    if first_type == "title":
+        if len(raw_rows) < 2:
+            location["byte_offset"] = first_start
+            location["line_number"] = first_line
+            location["line_prefix"] = first_prefix
+            raise TranscriptFormatError("Omp session is missing its header after title slot")
+        header_row, header_start, _, header_line, header_prefix = raw_rows[1]
+        if header_row.get("type") != "session":
+            location["byte_offset"] = header_start
+            location["line_number"] = header_line
+            location["line_prefix"] = header_prefix
+            raise TranscriptFormatError("Expected an omp session header after title slot")
+        header_id = header_row.get("id")
+        if not isinstance(header_id, str) or not header_id:
+            location["byte_offset"] = header_start
+            location["line_number"] = header_line
+            location["line_prefix"] = header_prefix
+            raise TranscriptFormatError("Omp session header is missing its id")
+        body = raw_rows[2:]
+    elif first_type == "session":
+        header_id = first_row.get("id")
+        if not isinstance(header_id, str) or not header_id:
+            location["byte_offset"] = first_start
+            location["line_number"] = first_line
+            location["line_prefix"] = first_prefix
+            raise TranscriptFormatError("Omp session header is missing its id")
+        body = raw_rows[1:]
+    else:
+        location["byte_offset"] = first_start
+        location["line_number"] = first_line
+        location["line_prefix"] = first_prefix
+        raise TranscriptFormatError("Unsupported transcript format; expected an omp JSONL session")
+    all_entries: list[_OmpEntry] = []
+    entries_by_id: dict[str, _OmpEntry] = {}
+    for row, start, end, line_number, line_prefix in body:
+        entry_id = row.get("id")
+        if isinstance(entry_id, str) and entry_id:
+            entry = _OmpEntry(row, entry_id, start, end, line_number, line_prefix)
+            all_entries.append(entry)
+            entries_by_id[entry_id] = entry
+    return all_entries, entries_by_id, incomplete_tail
+
+
+def _read_omp(
+    path: Path,
+    max_chars: int,
+    *,
+    offset: int = 0,
+    complete_only: bool = False,
+    unknown_types: dict[str, int] | None = None,
+    checkpoint: dict[str, str] | None = None,
+    expected_checkpoint: dict[str, str] | None = None,
+    leaf_id: str | None = None,
+    adopt_advanced_leaf: bool = False,
+) -> tuple[str, int]:
+    import hashlib
+
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 256:
+        raise ValueError("max_chars must be an integer of at least 256")
+    if expected_checkpoint is not None and checkpoint is None:
+        checkpoint = {}
+    recent: deque[tuple[int, str]] = deque()
+    total = 0
+    users: deque[tuple[int, str]] = deque(maxlen=3)
+    finals: deque[tuple[int, str]] = deque(maxlen=2)
+    omitted = False
+    sequence = 0
+    location = _location(path)
+    unknown: dict[str, int] = {}
+    try:
+        try:
+            with _stream(path, location) as stream:
+                before = os.fstat(stream.fileno())
+                if expected_checkpoint is not None:
+                    expected_leaf = expected_checkpoint.get("leaf_id")
+                    expected_boundary = expected_checkpoint.get("boundary_id")
+                    if (
+                        not expected_checkpoint.get("sha256")
+                        or not isinstance(expected_leaf, str)
+                        or not expected_leaf
+                        or not isinstance(expected_boundary, str)
+                    ):
+                        raise TranscriptChanged(
+                            "Transcript checkpoint is unavailable; review restarted"
+                        )
+                    if expected_checkpoint.get("path") != str(path.resolve()):
+                        raise TranscriptChanged("Transcript path changed; review restarted")
+                    prefix_digest = hashlib.sha256()
+                    remaining = offset
+                    while remaining:
+                        chunk = stream.read(min(remaining, _MAX_LINE_BYTES))
+                        if not chunk:
+                            raise TranscriptChanged("Transcript was truncated; review restarted")
+                        prefix_digest.update(chunk)
+                        remaining -= len(chunk)
+                    if prefix_digest.hexdigest() != expected_checkpoint["sha256"]:
+                        raise TranscriptChanged("Transcript prefix changed; review restarted")
+                    stream.seek(0)
+                digest = hashlib.sha256() if checkpoint is not None else None
+                all_entries, entries_by_id, incomplete_tail = _omp_parse_stream(
+                    stream,
+                    complete_only=complete_only,
+                    location=location,
+                    digest=digest,
+                )
+                cursor = stream.tell()
+                if expected_checkpoint is not None:
+                    expected_leaf = expected_checkpoint["leaf_id"]
+                    expected_boundary = expected_checkpoint["boundary_id"]
+                    base_leaf = (
+                        leaf_id
+                        if leaf_id is not None
+                        else _omp_resolve_physical_leaf(all_entries, entries_by_id)
+                    )
+                    if base_leaf is None:
+                        raise TranscriptChanged("Transcript branch cleared; review restarted")
+                    active_chain, boundary_id = _omp_walk_chain(entries_by_id, base_leaf, location)
+                    if boundary_id != expected_boundary or (
+                        expected_leaf != boundary_id
+                        and not any(entry.entry_id == expected_leaf for entry in active_chain)
+                    ):
+                        raise TranscriptChanged(
+                            "Transcript branch or boundary changed; review restarted"
+                        )
+                    target_leaf = base_leaf
+                    if adopt_advanced_leaf:
+                        phys_leaf = _omp_resolve_physical_leaf(all_entries, entries_by_id)
+                        if phys_leaf is None:
+                            raise TranscriptChanged("Transcript branch cleared; review restarted")
+                        if phys_leaf != base_leaf and entries_by_id[phys_leaf].start >= max(
+                            offset, entries_by_id[base_leaf].end
+                        ):
+                            phys_chain, phys_boundary = _omp_walk_chain(
+                                entries_by_id, phys_leaf, location
+                            )
+                            if phys_boundary != expected_boundary or (
+                                base_leaf != phys_boundary
+                                and not any(entry.entry_id == base_leaf for entry in phys_chain)
+                            ):
+                                raise TranscriptChanged(
+                                    "Transcript branch or boundary changed; review restarted"
+                                )
+                            target_leaf = phys_leaf
+                            active_chain = phys_chain
+                            boundary_id = phys_boundary
+                    if expected_leaf == boundary_id:
+                        selected_entries = active_chain
+                    else:
+                        position = next(
+                            index
+                            for index, entry in enumerate(active_chain)
+                            if entry.entry_id == expected_leaf
+                        )
+                        selected_entries = active_chain[position + 1 :]
+                else:
+                    resolved = (
+                        leaf_id
+                        if leaf_id is not None
+                        else _omp_resolve_physical_leaf(all_entries, entries_by_id)
+                    )
+                    if resolved is None:
+                        target_leaf = ""
+                        boundary_id = ""
+                        selected_entries = []
+                    else:
+                        target_leaf = resolved
+                        active_chain, boundary_id = _omp_walk_chain(
+                            entries_by_id, resolved, location
+                        )
+                        selected_entries = (
+                            [entry for entry in active_chain if entry.start >= offset]
+                            if offset > 0
+                            else active_chain
+                        )
+                for entry in selected_entries:
+                    location["byte_offset"] = entry.start
+                    location["line_number"] = entry.line_number
+                    location["line_prefix"] = entry.line_prefix
+                    for block, user, final in _omp_visible_frames(entry.row, unknown):
+                        sequence += 1
+                        if user:
+                            users.append((sequence, _clip_block(block, max_chars // 3)))
+                        if final:
+                            finals.append((sequence, _clip_block(block, max_chars // 4)))
+                        block = _clip_block(block, max_chars)
+                        total += len(block) + (2 if recent else 0)
+                        recent.append((sequence, block))
+                        while total > max_chars and len(recent) > 1:
+                            _, removed = recent.popleft()
+                            total -= len(removed) + 2
+                            omitted = True
+                if incomplete_tail:
+                    sequence += 1
+                    block = _clip_block(_INCOMPLETE, max_chars)
+                    total += len(block) + (2 if recent else 0)
+                    recent.append((sequence, block))
+                    while total > max_chars and len(recent) > 1:
+                        _, removed = recent.popleft()
+                        total -= len(removed) + 2
+                        omitted = True
+                if checkpoint is not None:
+                    assert digest is not None
+                    sha256 = digest.hexdigest()
+                    checkpoint.update(
+                        path=str(path.resolve()),
+                        sha256=sha256,
+                        leaf_id=target_leaf,
+                        boundary_id=boundary_id,
+                    )
+                    _verify_snapshot(path, stream, before, cursor, sha256, incomplete_tail)
+        except TranscriptError as error:
+            if not isinstance(
+                error, (TranscriptChanged, TranscriptUnavailable, TranscriptFormatError)
+            ) and isinstance(error.__cause__, OSError):
+                raise TranscriptUnavailable(
+                    str(error), diagnostics=error.diagnostics
+                ) from error.__cause__
+            raise
+    except TranscriptError as exc:
+        _format_line_prefix(location)
+        exc.diagnostics = location
+        raise
+    if unknown_types is not None:
+        unknown_types.update(unknown)
+    if not omitted:
+        return "\n\n".join(block for _, block in recent), cursor
+    return _recent_excerpt(recent, users, finals, max_chars), cursor
+
+
 def _read(
     path: Path,
     max_chars: int,
@@ -454,33 +1029,9 @@ def _read(
                     omitted = True
             cursor = stream.tell()
             if checkpoint is not None:
-                after = path.stat()
-                identity = (before.st_dev, before.st_ino)
-                if (after.st_dev, after.st_ino) != identity:
-                    raise TranscriptChanged("Transcript file was replaced; review restarted")
-                if after.st_size > cursor and not incomplete_tail:
-                    raise TranscriptError("Transcript advanced during snapshot validation")
-                # Same-size rewrites can share timestamps; validate the bytes unconditionally.
-                stream.seek(0)
-                digest = hashlib.sha256()
-                remaining = cursor
-                while remaining:
-                    chunk = stream.read(min(remaining, _MAX_LINE_BYTES))
-                    if not chunk:
-                        raise TranscriptChanged("Transcript was truncated; review restarted")
-                    digest.update(chunk)
-                    remaining -= len(chunk)
-                if digest.hexdigest() != checkpoint["sha256"]:
-                    raise TranscriptChanged("Transcript prefix changed; review restarted")
-                current = path.stat()
-                if (current.st_dev, current.st_ino) != identity:
-                    raise TranscriptChanged("Transcript file was replaced; review restarted")
-                if (current.st_mtime_ns, current.st_ctime_ns, current.st_size) != (
-                    after.st_mtime_ns,
-                    after.st_ctime_ns,
-                    after.st_size,
-                ):
-                    raise TranscriptError("Transcript changed during snapshot validation")
+                _verify_snapshot(
+                    path, stream, before, cursor, checkpoint["sha256"], incomplete_tail
+                )
         if not recognized:
             raise TranscriptError("Empty or unsupported transcript; expected a Codex JSONL rollout")
     except TranscriptError as exc:
@@ -494,7 +1045,16 @@ def _read(
     return _recent_excerpt(recent, users, finals, max_chars), cursor
 
 
-def read_transcript(path: Path, max_chars: int = 60_000) -> str:
+def read_transcript(
+    path: Path,
+    max_chars: int = 60_000,
+    *,
+    reader: str = "codex",
+    leaf_id: str | None = None,
+) -> str:
+    _validate_reader(reader)
+    if reader == "omp":
+        return _read_omp(path, max_chars, leaf_id=leaf_id)[0]
     return _read(path, max_chars)[0]
 
 
@@ -504,15 +1064,34 @@ def read_snapshot(
     *,
     unknown_types: dict[str, int] | None = None,
     checkpoint: dict[str, str] | None = None,
+    reader: str = "codex",
+    leaf_id: str | None = None,
 ) -> tuple[str, int]:
     """Return visible complete JSONL records and the byte cursor after them."""
+    _validate_reader(reader)
+    if reader == "omp":
+        return _read_omp(
+            path,
+            max_chars,
+            complete_only=True,
+            unknown_types=unknown_types,
+            checkpoint=checkpoint,
+            leaf_id=leaf_id,
+        )
     return _read(
         path, max_chars, complete_only=True, unknown_types=unknown_types, checkpoint=checkpoint
     )
 
 
-def read_since(path: Path, offset: int, max_chars: int = 60_000) -> str:
-    return read_since_snapshot(path, offset, max_chars)[0]
+def read_since(
+    path: Path,
+    offset: int,
+    max_chars: int = 60_000,
+    *,
+    reader: str = "codex",
+    leaf_id: str | None = None,
+) -> str:
+    return read_since_snapshot(path, offset, max_chars, reader=reader, leaf_id=leaf_id)[0]
 
 
 def read_since_snapshot(
@@ -522,7 +1101,11 @@ def read_since_snapshot(
     *,
     expected_checkpoint: dict[str, str] | None = None,
     checkpoint: dict[str, str] | None = None,
+    reader: str = "codex",
+    leaf_id: str | None = None,
+    adopt_advanced_leaf: bool = False,
 ) -> tuple[str, int]:
+    _validate_reader(reader)
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise ValueError("offset must be a nonnegative integer")
     try:
@@ -531,9 +1114,19 @@ def read_since_snapshot(
                 raise TranscriptChanged("Transcript was truncated; review restarted")
             return "[Transcript was truncated; subsequent context is unavailable]", offset
     except OSError as exc:
-        raise TranscriptError(
-            f"Cannot read transcript: {exc.strerror or type(exc).__name__}"
-        ) from exc
+        error_cls = TranscriptUnavailable if reader == "omp" else TranscriptError
+        raise error_cls(f"Cannot read transcript: {exc.strerror or type(exc).__name__}") from exc
+    if reader == "omp":
+        return _read_omp(
+            path,
+            max_chars,
+            offset=offset,
+            complete_only=True,
+            checkpoint=checkpoint,
+            expected_checkpoint=expected_checkpoint,
+            leaf_id=leaf_id,
+            adopt_advanced_leaf=adopt_advanced_leaf,
+        )
     return _read(
         path,
         max_chars,
@@ -544,10 +1137,42 @@ def read_since_snapshot(
     )
 
 
-def last_assistant_message(path: Path) -> str:
+def last_assistant_message(path: Path, *, reader: str = "codex", leaf_id: str | None = None) -> str:
+    _validate_reader(reader)
     latest = ""
-    recognized = False
     location = _location(path)
+    if reader == "omp":
+        try:
+            with _stream(path, location) as stream:
+                all_entries, entries_by_id, _ = _omp_parse_stream(
+                    stream, complete_only=True, location=location
+                )
+                resolved = (
+                    leaf_id
+                    if leaf_id is not None
+                    else _omp_resolve_physical_leaf(all_entries, entries_by_id)
+                )
+                if resolved is not None:
+                    active_chain, _ = _omp_walk_chain(entries_by_id, resolved, location)
+                    unknown: dict[str, int] = {}
+                    for entry in active_chain:
+                        location["byte_offset"] = entry.start
+                        location["line_number"] = entry.line_number
+                        location["line_prefix"] = entry.line_prefix
+                        for block, _, _ in _omp_visible_frames(entry.row, unknown):
+                            label, body = next(source_blocks(block))
+                            if label in {"assistant", _FINAL_ASSISTANT}:
+                                latest = body
+        except TranscriptError as error:
+            if not isinstance(
+                error, (TranscriptChanged, TranscriptUnavailable, TranscriptFormatError)
+            ) and isinstance(error.__cause__, OSError):
+                raise TranscriptUnavailable(
+                    str(error), diagnostics=error.diagnostics
+                ) from error.__cause__
+            raise
+        return latest
+    recognized = False
     # _stream turns an OSError raised inside this block into TranscriptError with diagnostics.
     with _stream(path, location) as stream:
         for row, _ in _records(stream, complete_only=True, location=location):
