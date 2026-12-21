@@ -645,4 +645,142 @@ describe("omp You Should Know extension", () => {
 		await h.flush();
 		expect(overlayOpened).toBe(false);
 	});
+
+	test("focused subagent spawns zero children, records pending tools and Stop, then flushes on return", async () => {
+		const note = { id: "n1", topic: "t1", summary: "Existing note.", expanded: false };
+		const h = createHarness(req => {
+			if (req.args.includes("active")) return okJson({ notes: [note], notices: [] });
+			return okJson({ status: "clear" });
+		});
+		await h.emit("session_start");
+		expect(h.renderBand(80)?.[0]).toBe("Heads up · Existing note.");
+		const callsBeforeFocus = h.calls.length;
+		const keyRegsBeforeFocus = h.getKeyHandlerRegistrations();
+
+		// Focus subagent, then run tool_result, turn_end, and terminal agent_end.
+		await h.emit("agent_view_changed", { agentId: "0-Explore", previousAgentId: undefined, sessionId: "sub" });
+		expect(h.widgets.has(WIDGET_KEY)).toBe(false);
+		const setWidgetCalls: Array<{ key: string; content: any }> = [];
+		const origSetWidget = h.ctx.ui.setWidget;
+		h.ctx.ui.setWidget = (key: string, content: any, options?: any) => {
+			setWidgetCalls.push({ key, content });
+			origSetWidget(key, content, options);
+		};
+
+		await h.emit("tool_result", { toolCallId: "t1", isError: false });
+		await h.emit("tool_result", { toolCallId: "t2", isError: true });
+		await h.emit("tool_result", { toolCallId: "t3", parentToolCallId: "t1", isError: false });
+		await h.emit("turn_end");
+		await h.emit("agent_end", { willContinue: false });
+		await h.flush();
+
+		expect(h.calls.length).toBe(callsBeforeFocus);
+		expect(setWidgetCalls).toHaveLength(0);
+		expect(h.getKeyHandlerRegistrations()).toBe(keyRegsBeforeFocus);
+		expect(h.pressKey({ id: "2" })).toBe(false);
+
+		// Return to main view: band restored, one Stop child, one omp active child.
+		h.ctx.ui.setWidget = origSetWidget;
+		const callsBeforeReturn = h.calls.length;
+		await h.emit("agent_view_changed", { agentId: undefined, previousAgentId: "0-Explore", sessionId: "sess-1" });
+		expect(h.renderBand(80)?.[0]).toBe("Heads up · Existing note.");
+		await h.flush();
+
+		const returnCalls = h.calls.slice(callsBeforeReturn);
+		const stopCalls = returnCalls.filter(
+			c => c.args.includes("event") && JSON.parse(c.stdin!).hook_event_name === "Stop",
+		);
+		const activeCalls = returnCalls.filter(c => c.args.includes("active"));
+		const postToolCalls = returnCalls.filter(
+			c => c.args.includes("event") && JSON.parse(c.stdin!).hook_event_name === "PostToolUse",
+		);
+		expect(stopCalls).toHaveLength(1);
+		expect(activeCalls).toHaveLength(1);
+		expect(postToolCalls).toHaveLength(0);
+
+		// Next turn_end flushes the previously counted 2 direct tools as one PostToolUse child.
+		const callsBeforeNextTurn = h.calls.length;
+		await h.emit("turn_end");
+		await h.flush();
+		const nextTurnCalls = h.calls.slice(callsBeforeNextTurn);
+		const nextPostTool = nextTurnCalls.filter(
+			c => c.args.includes("event") && JSON.parse(c.stdin!).hook_event_name === "PostToolUse",
+		);
+		expect(nextPostTool).toHaveLength(1);
+		expect(JSON.parse(nextPostTool[0]!.stdin!).tool_count).toBe(2);
+	});
+
+	test("focus change while review child is in flight defers refreshBand and keeps published note", async () => {
+		const deferreds: DeferredChild[] = [];
+		const customRunner: ChildRunner = request => {
+			let resolve!: (res: ChildResult) => void;
+			const promise = new Promise<ChildResult>(r => { resolve = r; });
+			const entry: DeferredChild = { request, killed: false, resolve };
+			deferreds.push(entry);
+			return {
+				promise,
+				kill() {
+					entry.killed = true;
+					resolve({ exitCode: null, stdout: "", stderr: "", timedOut: false, killed: true });
+				},
+			};
+		};
+		const h = createHarness(() => okJson({}), { customRunner });
+		const start = h.emit("session_start");
+		await h.flush();
+		deferreds[0]!.resolve(okJson({ notes: [], notices: [] }));
+		await start;
+
+		// Start a Stop review in main view, then focus subagent while it is still running.
+		await h.emit("agent_end", { willContinue: false });
+		await h.flush();
+		expect(deferreds).toHaveLength(2);
+		await h.emit("agent_view_changed", { agentId: "0-Explore", previousAgentId: undefined, sessionId: "sub" });
+
+		// In-flight review completes and publishes a note while subagent is focused -> no omp active spawned yet.
+		deferreds[1]!.resolve(okJson({ status: "finding", note: { id: "pub-1" } }));
+		await h.flush();
+		expect(deferreds).toHaveLength(2);
+		expect(h.widgets.has(WIDGET_KEY)).toBe(false);
+
+		// Returning to main runs omp active once and surfaces the published note.
+		await h.emit("agent_view_changed", { agentId: undefined, previousAgentId: "0-Explore", sessionId: "sess-1" });
+		await h.flush();
+		expect(deferreds).toHaveLength(3);
+		expect(deferreds[2]!.request.args).toContain("active");
+		deferreds[2]!.resolve(
+			okJson({ notes: [{ id: "pub-1", topic: "t", summary: "Published mid-focus.", expanded: false }], notices: [] }),
+		);
+		await h.flush();
+		expect(h.renderBand(80)?.[0]).toBe("Heads up · Published mid-focus.");
+	});
+
+	test("toggling focused view twice without tool activity spawns no child and invents no pending Stop", async () => {
+		const h = createHarness(() => okJson({ notes: [], notices: [] }));
+		await h.emit("session_start");
+		const before = h.calls.length;
+
+		await h.emit("agent_view_changed", { agentId: "0-Explore", previousAgentId: undefined, sessionId: "sub" });
+		await h.emit("agent_view_changed", { agentId: undefined, previousAgentId: "0-Explore", sessionId: "sess-1" });
+		await h.emit("agent_view_changed", { agentId: "0-Explore", previousAgentId: undefined, sessionId: "sub" });
+		await h.emit("agent_view_changed", { agentId: undefined, previousAgentId: "0-Explore", sessionId: "sess-1" });
+		await h.flush();
+
+		expect(h.calls.length).toBe(before);
+	});
+
+	test("agent_end with willContinue true while focused records nothing and sends nothing on return", async () => {
+		const h = createHarness(() => okJson({ notes: [], notices: [] }));
+		await h.emit("session_start");
+		const before = h.calls.length;
+
+		await h.emit("agent_view_changed", { agentId: "0-Explore", previousAgentId: undefined, sessionId: "sub" });
+		await h.emit("agent_end", { willContinue: true });
+		await h.flush();
+		expect(h.calls.length).toBe(before);
+
+		await h.emit("agent_view_changed", { agentId: undefined, previousAgentId: "0-Explore", sessionId: "sess-1" });
+		await h.flush();
+		expect(h.calls.length).toBe(before);
+	});
 });
