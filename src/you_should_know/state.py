@@ -99,7 +99,7 @@ class State:
     def _initialize_schema(self) -> None:
         if self._schema_is_current():
             return
-        self.connection.executescript("""
+        self.connection.executescript("""BEGIN;
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY,
                 events INTEGER NOT NULL DEFAULT 0,
@@ -202,7 +202,7 @@ class State:
                 model TEXT PRIMARY KEY,
                 retry_at REAL NOT NULL
             );
-        """)
+        ;COMMIT;""")
         with self._transaction():
             if self._schema_is_current():
                 return
