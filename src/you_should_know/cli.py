@@ -96,12 +96,14 @@ def check(
     tool_count: int = 1,
     ignored_in_a_row: int = 0,
     transcript_error_code: list[int] | None = None,
+    reviewer: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
     deadline = started + config.timeout_seconds
     session = state.observe(session_id, event == "PostToolUse", tool_count=tool_count)
     usage: dict[str, int] = {}
     model_called = False
+    first_request_done = False
     attempt_id: int | None = None
     phase = "review"
     diagnostics: dict[str, Any] = {}
@@ -110,13 +112,17 @@ def check(
     transcript_available: bool | None = None
     full_read = False
     unknown_types: dict[str, int] = {}
-    selected_model = config.model or model
-    if config.model:
-        model_source = "config"
-    elif model:
-        model_source = "argument" if force else "hook"
+    if reviewer is not None:
+        selected_model = model
+        model_source = "host"
     else:
-        model_source = "cli_default"
+        selected_model = config.model or model
+        if config.model:
+            model_source = "config"
+        elif model:
+            model_source = "argument" if force else "hook"
+        else:
+            model_source = "cli_default"
 
     def outcome(status: str, reason: str = "", **details: Any) -> dict[str, Any]:
         latency = time.monotonic() - started
@@ -241,6 +247,8 @@ def check(
         return outcome("pending", reason, candidate_id=candidate["id"])
 
     def backoff(candidate: dict[str, Any] | None) -> dict[str, Any] | None:
+        if reviewer is not None and (first_request_done or not selected_model):
+            return None
         retry_at = state.reviewer_retry_at(selected_model)
         if force or retry_at <= time.time():
             return None
@@ -249,12 +257,21 @@ def check(
         return hold(candidate, reason) if candidate else outcome("skipped", reason)
 
     def request_review(prompt: str, schema: Path, remaining: float) -> backend.ReviewResponse:
-        nonlocal model_called, response, usage
+        nonlocal first_request_done, model_called, response, selected_model, usage
+        first_request_done = True
         model_called = True
         usage = {}
-        result = backend.review(prompt, schema, model=selected_model, timeout=remaining)
+        result = (
+            reviewer(prompt, schema, model=selected_model, timeout=remaining)
+            if reviewer is not None
+            else backend.review(prompt, schema, model=selected_model, timeout=remaining)
+        )
         response = result
         usage = getattr(result, "usage", {})
+        if reviewer is not None:
+            reply_model = getattr(result, "model", None)
+            if isinstance(reply_model, str) and reply_model:
+                selected_model = reply_model
         return result
 
     def review_finding(
@@ -298,6 +315,12 @@ def check(
         prepare_confirmation_prompt,
         prepare_prompt,
     )
+
+    backoff_error: tuple[type[BaseException], ...] = ()
+    if reviewer is not None:
+        from .host_review import ReviewerBackoff
+
+        backoff_error = (ReviewerBackoff,)
 
     wait = max(0, deadline - time.monotonic()) if event == "Stop" and not force else 0
     with review_lock(state.directory, session_id, wait) as acquired:
@@ -377,24 +400,31 @@ def check(
                     retry_at = time.time()
                     if not force and (
                         not state.budget_available(session_id, config, retry_at)
-                        or state.reviewer_retry_at(selected_model) > retry_at
+                        or (reviewer is None and state.reviewer_retry_at(selected_model) > retry_at)
                     ):
                         raise
                     if deadline - time.monotonic() < minimum:
                         raise
                     retry_attempt = state.begin(session_id, retry_at, consume_events=False)
-                    backed_off = not force and state.reviewer_retry_at(selected_model) > time.time()
+                    backed_off = (
+                        not force
+                        and reviewer is None
+                        and state.reviewer_retry_at(selected_model) > time.time()
+                    )
                     retry_started = time.monotonic()
                     remaining = deadline - retry_started
                     if backed_off or remaining < minimum:
                         state.cancel_attempt(session_id, retry_attempt)
                         raise
                     attempt_id = retry_attempt
-                    rejected_response, rejected_transcript, rejected_usage = (
+                    rejected_response, rejected_transcript, rejected_usage, rejected_model = (
                         response,
                         evidence_transcript,
                         usage,
+                        selected_model,
                     )
+                    if reviewer is not None:
+                        selected_model = None
                     first_latency = retry_started - started
                     started, evidence_transcript = retry_started, retry_transcript
                     try:
@@ -413,7 +443,7 @@ def check(
                             reason,
                             phase,
                             model_called=True,
-                            model=selected_model,
+                            model=rejected_model,
                             model_source=model_source,
                             diagnostics=_assessment_diagnostics(
                                 rejected_response, rejected_transcript, reason
@@ -461,8 +491,11 @@ def check(
                 candidate = state.pending_candidate(session_id)
                 assert candidate is not None
                 started = time.monotonic()
+                attempt_id = None
                 usage = {}
                 model_called = False
+                if reviewer is not None:
+                    selected_model = None
                 diagnostics = {}
                 transcript_available = None
                 full_read = False
@@ -520,6 +553,16 @@ def check(
             return outcome(
                 "duplicate" if confirmed else "withdrawn", reason, candidate_id=candidate["id"]
             )
+        except backoff_error as error:
+            if attempt_id is not None:
+                state.cancel_attempt(session_id, attempt_id)
+                model_called = False
+            diagnostics["reviewer_backoff"] = {
+                "model": getattr(error, "model", None),
+                "retry_at": getattr(error, "retry_at", 0.0),
+            }
+            reason = "reviewer rate limit backoff"
+            return hold(candidate, reason) if candidate else outcome("skipped", reason)
         except TranscriptChanged as error:
             if candidate:
                 state.resolve_candidate(candidate["id"], "withdrawn", str(error), time.time())
@@ -536,7 +579,12 @@ def check(
             usage = getattr(error, "usage", usage)
             detail = str(error)[:500]
             transient = False
+            category: str | None = None
             if isinstance(error, backend.BackendError):
+                if reviewer is not None:
+                    reply_model = getattr(error, "model", None)
+                    if isinstance(reply_model, str) and reply_model:
+                        selected_model = reply_model
                 if not error.process_started and attempt_id is not None:
                     state.cancel_attempt(session_id, attempt_id)
                     model_called = False
@@ -549,6 +597,13 @@ def check(
                     "connection",
                     "executable_unavailable",
                     "startup",
+                    "host_unavailable",
+                    "tools_unsupported",
+                    "incomplete",
+                    "malformed_reply",
+                    "aborted",
+                    "context_limit",
+                    "model_changed",
                 }
                 if category == "rate_limit":
                     state.defer_reviewer(
@@ -556,6 +611,11 @@ def check(
                         time.time(),
                         backend_diagnostics.get("retry_after_seconds", 300),
                     )
+                if transcript_error_code is not None:
+                    if category in {"host_unavailable", "tools_unsupported"}:
+                        transcript_error_code.append(69)
+                    elif category == "aborted":
+                        transcript_error_code.append(143)
             if isinstance(error, AssessmentError):
                 diagnostics.update(_assessment_diagnostics(response, evidence_transcript, detail))
             if candidate and confirming and not transient:
@@ -564,18 +624,22 @@ def check(
                 )
             elif candidate:
                 state.resolve_candidate(candidate["id"], "pending", detail, time.time())
-            state.finish(session_id, time.time(), "", detail)
-            status = (
-                "transcript_unavailable"
-                if isinstance(error, TranscriptError) and not force
-                else "error"
-            )
+            unavailable = category in {"host_unavailable", "tools_unsupported"}
+            silent_failure = unavailable or category in {"aborted", "model_changed"}
+            if not silent_failure:
+                state.finish(session_id, time.time(), "", detail)
+            if isinstance(error, TranscriptError) and not force:
+                status = "transcript_unavailable"
+            elif unavailable:
+                status = "unavailable"
+            else:
+                status = "error"
             result = outcome(
                 status,
                 detail,
                 candidate_id=candidate["id"] if candidate else None,
                 error=detail,
-                notify=status == "error" and not session.last_error,
+                notify=status == "error" and not silent_failure and not session.last_error,
             )
             if not force and result["notify"]:
                 state.queue_error(session_id, hook_result(result)["systemMessage"])
@@ -916,7 +980,7 @@ def _omp_parser() -> _OmpArgumentParser:
 
 
 def _read_omp_event() -> dict[str, Any]:
-    raw = sys.stdin.read(2_000_001)
+    raw = sys.stdin.readline(2_000_001)
     if len(raw) > 2_000_000:
         raise _UsageError("omp event input exceeds 2 MB")
     try:
@@ -934,6 +998,9 @@ def _read_omp_event() -> dict[str, Any]:
     cwd = event.get("cwd")
     if cwd is not None and (not isinstance(cwd, str) or len(cwd) > 4096):
         raise _UsageError("omp event cwd must be a path string")
+    model = event.get("model")
+    if model is not None and (not isinstance(model, str) or len(model) > 200):
+        raise _UsageError("omp event model must be a string of at most 200 characters")
     transcript_path = event.get("transcript_path")
     if transcript_path is not None and not isinstance(transcript_path, str):
         raise _UsageError("omp event transcript_path must be a path string")
@@ -971,6 +1038,7 @@ def _read_omp_event() -> dict[str, Any]:
         "session_id": session_id,
         "hook_event_name": hook_event_name,
         "cwd": cwd or "",
+        "model": model.strip() or None if isinstance(model, str) else None,
         "transcript_path": transcript_path,
         "leaf_id": leaf_id,
         "tool_count": tool_count,
@@ -1007,6 +1075,14 @@ def _run_omp(args: argparse.Namespace) -> int:
                     )
                 )
                 return 0
+            from .host_review import MAX_CONTEXT_FACTOR, HostReviewChannel, HostReviewer
+
+            omp_state = state
+            reviewer = HostReviewer(
+                HostReviewChannel(sys.stdin, sys.stdout),
+                max_context_bytes=MAX_CONTEXT_FACTOR * config.max_context_chars,
+                backoff_provider=lambda: omp_state.reviewer_backoffs(time.time()),
+            )
             error_code: list[int] = []
             result = check(
                 state,
@@ -1014,21 +1090,25 @@ def _run_omp(args: argparse.Namespace) -> int:
                 event["session_id"],
                 Path(event["transcript_path"]),
                 event["hook_event_name"],
-                model=None,
+                model=event["model"],
                 force=False,
                 reader="omp",
                 leaf_id=event["leaf_id"],
                 tool_count=event["tool_count"],
                 ignored_in_a_row=event["ignored_in_a_row"],
                 transcript_error_code=error_code,
+                reviewer=reviewer,
             )
-            if config.debug or os.environ.get("YSK_DEBUG") == "1":
+            if (config.debug or os.environ.get("YSK_DEBUG") == "1") and error_code != [143]:
                 state.queue_error(
                     event["session_id"], debug_message(event["hook_event_name"], result)
                 )
             if event["hook_event_name"] == "Stop" and not error_code:
                 state.prune(config.retention_days, time.time())
-            print(json.dumps(result, ensure_ascii=False))
+            try:
+                print(json.dumps(result, ensure_ascii=False), flush=True)
+            except BrokenPipeError:
+                pass
             return error_code[0] if error_code else 0
         if args.omp_action == "active":
             if not args.session or len(args.session) > 256:

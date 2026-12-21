@@ -433,6 +433,15 @@ class State:
         ).fetchone()
         return row["retry_at"] if row else 0.0
 
+    def reviewer_backoffs(self, now: float, *, limit: int = 64) -> dict[str, float]:
+        rows = self.connection.execute(
+            "SELECT model, retry_at FROM reviewer_backoff "
+            "WHERE model != '' AND retry_at > ? "
+            "ORDER BY retry_at DESC, model LIMIT ?",
+            (now, limit),
+        ).fetchall()
+        return {row["model"]: float(row["retry_at"]) for row in rows}
+
     def defer_reviewer(self, model: str | None, now: float, delay: float = 300) -> None:
         with self.connection:
             self.connection.execute(

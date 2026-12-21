@@ -19,6 +19,11 @@ export const INTERACTIVE_TIMEOUT_MS = 10_000;
 const MUTE_PROMPTS = new Set(["ysk off", "ysk on", "ysk off project", "ysk on project"]);
 const MAX_IGNORED = 8;
 const MAX_TOOL_COUNT = 1000;
+const SIDE_TURN_MAX_TOKENS = 8192;
+const SIDE_TURN_REPLY_MAX_BYTES = 65_536;
+const MAX_SIDE_TURN_ATTEMPTS = 4;
+const MAX_MODEL_CHANGE_RETRIES = 2;
+const DEFAULT_MAX_CONTEXT_BYTES = 960_000;
 const USAGE_MESSAGE =
 	"Usage: /ysk status [--cwd PATH] [--limit N] [--skipped] | notes [--all] [--cwd PATH] | off [project] | on [project]";
 const DEFAULT_SCRIPT_PATH = path.resolve(
@@ -48,6 +53,8 @@ export interface ChildRequest {
 	timeoutMs: number;
 	setTimeout: (callback: () => void, ms: number) => unknown;
 	clearTimer: (handle: unknown) => void;
+	onLine?: (line: string, send: (data: string) => void) => boolean;
+	onAbort?: () => void;
 }
 export interface ChildResult {
 	exitCode: number | null;
@@ -81,6 +88,34 @@ interface BandKeyEvent {
 	kind?: "press" | "repeat" | "release";
 	afterPaste?: boolean;
 }
+interface SideTurnUsage { input?: number; cacheRead?: number; output?: number; }
+interface SideTurnAssistantMessage { stopReason?: string; usage?: SideTurnUsage; }
+interface SideTurnOptions {
+	promptText: string;
+	tools: false;
+	minimizeEffort: boolean;
+	maxTokens?: number;
+	maxContextBytes: number;
+	conversationKey: string;
+	dedupeReply: false;
+	replyMaxBytes: number;
+	onUsage: (message: SideTurnAssistantMessage) => void;
+	signal: AbortSignal;
+}
+interface SideTurnResult { replyText: string; assistantMessage?: SideTurnAssistantMessage; }
+type HostContext = ExtensionContext & {
+	runEphemeralTurn?: (options: SideTurnOptions) => Promise<SideTurnResult>;
+	models?: { current?: () => { provider?: unknown; id?: unknown } | undefined };
+};
+interface HostReviewRequest {
+	id: number;
+	prompt: string;
+	timeoutSeconds: number;
+	maxContextBytes: number;
+	backoff: Record<string, number>;
+}
+type HostReviewReply = Record<string, unknown>;
+type RejectionKind = "unavailable" | "model_changed" | "max_tokens" | "tools_unsupported" | "context_limit" | "aborted" | "error";
 
 export function normalizePrompt(text: string): string {
 	return text.trim().toLowerCase().split(/\s+/).join(" ").replace(/[.!?]+$/, "");
@@ -196,14 +231,39 @@ export function defaultChildRunner(request: ChildRequest): RunningChild {
 	});
 	let stdout = "";
 	let stderr = "";
+	let lineBuf = "";
 	child.stdout?.setEncoding("utf8");
 	child.stderr?.setEncoding("utf8");
-	child.stdout?.on("data", (chunk: string) => { stdout += chunk; });
+	const send = (data: string): void => {
+		if (settled || killed) return;
+		try { child.stdin?.write(data); } catch {}
+	};
+	const dispatchLine = (line: string, hadNewline: boolean): void => {
+		if (request.onLine?.(line, send)) return;
+		stdout += hadNewline ? `${line}\n` : line;
+	};
+	if (request.onLine) {
+		child.stdin?.on("error", () => {});
+		child.stdout?.on("data", (chunk: string) => {
+			lineBuf += chunk;
+			let idx = lineBuf.indexOf("\n");
+			while (idx !== -1) {
+				const line = lineBuf.slice(0, idx);
+				lineBuf = lineBuf.slice(idx + 1);
+				dispatchLine(line, true);
+				idx = lineBuf.indexOf("\n");
+			}
+		});
+	} else {
+		child.stdout?.on("data", (chunk: string) => { stdout += chunk; });
+	}
 	child.stderr?.on("data", (chunk: string) => { stderr += chunk; });
 
 	const terminate = (fromTimeout = false) => {
 		if (settled) return;
 		if (!fromTimeout) killed = true;
+		try { request.onAbort?.(); } catch {}
+		try { child.stdin?.end(); } catch {}
 		try { child.kill("SIGTERM"); } catch {}
 		if (forceKillTimer === undefined) {
 			forceKillTimer = request.setTimeout(() => {
@@ -216,6 +276,11 @@ export function defaultChildRunner(request: ChildRequest): RunningChild {
 		const finish = (exitCode: number | null) => {
 			if (settled) return;
 			settled = true;
+			if (request.onLine && lineBuf.length > 0) {
+				const tail = lineBuf;
+				lineBuf = "";
+				dispatchLine(tail, false);
+			}
 			if (timeoutTimer !== undefined) request.clearTimer(timeoutTimer);
 			if (forceKillTimer !== undefined) request.clearTimer(forceKillTimer);
 			resolve({ exitCode, stdout, stderr, timedOut, killed });
@@ -232,7 +297,7 @@ export function defaultChildRunner(request: ChildRequest): RunningChild {
 		child.on("close", code => finish(code));
 		try {
 			if (request.stdin !== undefined) child.stdin?.write(request.stdin);
-			child.stdin?.end();
+			if (!request.onLine) child.stdin?.end();
 		} catch {}
 	});
 	return { promise, kill: () => terminate(false) };
@@ -310,6 +375,57 @@ function parseNoteDetail(obj: Record<string, unknown>): NoteDetail | null {
 	return { id: obj.id, summary: obj.summary, explanation: obj.explanation, evidence: obj.evidence as string[] };
 }
 
+function readCurrentModel(ctx: ExtensionContext): string | undefined {
+	const model = (ctx as HostContext).models?.current?.();
+	if (!model || typeof model.provider !== "string" || typeof model.id !== "string") return undefined;
+	const provider = model.provider.trim();
+	const id = model.id.trim();
+	return provider && id ? `${provider}/${id}` : undefined;
+}
+
+function parseReviewRequest(line: string): HostReviewRequest | null {
+	const obj = parseJsonObject(line);
+	if (!obj || obj.ysk !== "review_request") return null;
+	const id = typeof obj.id === "number" && Number.isSafeInteger(obj.id) ? obj.id : 0;
+	const prompt = typeof obj.prompt === "string" ? obj.prompt : "";
+	const timeoutSeconds =
+		typeof obj.timeout_seconds === "number" && Number.isFinite(obj.timeout_seconds) && obj.timeout_seconds > 0
+			? obj.timeout_seconds
+			: 90;
+	const maxContextBytes =
+		typeof obj.max_context_bytes === "number" &&
+		Number.isSafeInteger(obj.max_context_bytes) &&
+		obj.max_context_bytes > 0
+			? obj.max_context_bytes
+			: DEFAULT_MAX_CONTEXT_BYTES;
+	const backoff: Record<string, number> = {};
+	if (obj.backoff && typeof obj.backoff === "object" && !Array.isArray(obj.backoff)) {
+		for (const [key, value] of Object.entries(obj.backoff as Record<string, unknown>)) {
+			if (typeof value === "number" && Number.isFinite(value) && value > 0) backoff[key] = value;
+		}
+	}
+	return { id, prompt, timeoutSeconds, maxContextBytes, backoff };
+}
+
+function classifySideTurnError(err: unknown, message: string): RejectionKind {
+	if (message === "No active model on session" || /\bno active model\b/i.test(message)) return "unavailable";
+	if (
+		message === "Active model changed during ephemeral turn; retry." ||
+		message === "Active session changed during ephemeral turn; retry."
+	) {
+		return "model_changed";
+	}
+	if (message.includes("does not support maxTokens") || message.includes("cannot preserve maxTokens")) {
+		return "max_tokens";
+	}
+	if (message.includes("does not support tools: false") || message.includes("cannot support tools: false")) {
+		return "tools_unsupported";
+	}
+	if (message.includes("Ephemeral turn context exceeds the configured")) return "context_limit";
+	if (err instanceof Error && err.name === "AbortError") return "aborted";
+	return "error";
+}
+
 function mapDetailInput(data: string): DetailChoice | null {
 	if (data === "1" || data === "\x1b[49u" || data === "\x1b[49;1u") return "known";
 	if (data === "2" || data === "\x1b[50u" || data === "\x1b[50;1u") return "chat";
@@ -339,6 +455,8 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 		let reviewToken = 0;
 		let reviewInFlight = false;
 		let queuedReview: QueuedReview | null = null;
+		let conversationEpoch = 0;
+		const maxTokensUnsupported = new Set<string>();
 		let removeKeyHandler: (() => void) | undefined;
 		let detailAbort: AbortController | null = null;
 		let detailHandle: ExtensionOverlayHandle | null = null;
@@ -373,13 +491,173 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 			await Promise.allSettled(running.map(child => child.promise));
 		};
 
+		const runSideTurnRequest = async (
+			ctx: ExtensionContext,
+			sessionId: string,
+			req: HostReviewRequest,
+			childSignal: AbortSignal,
+		): Promise<HostReviewReply> => {
+			let hasUsage = false;
+			let inputTokens = 0;
+			let cachedInputTokens = 0;
+			let outputTokens = 0;
+			const addUsage = (message: SideTurnAssistantMessage | undefined): void => {
+				const u = message?.usage;
+				if (!u || typeof u !== "object") return;
+				const inp = typeof u.input === "number" && Number.isFinite(u.input) && u.input >= 0 ? Math.trunc(u.input) : undefined;
+				const out = typeof u.output === "number" && Number.isFinite(u.output) && u.output >= 0 ? Math.trunc(u.output) : undefined;
+				if (inp === undefined || out === undefined) return;
+				const cached = typeof u.cacheRead === "number" && Number.isFinite(u.cacheRead) && u.cacheRead >= 0 ? Math.trunc(u.cacheRead) : 0;
+				hasUsage = true;
+				inputTokens += inp;
+				cachedInputTokens += cached;
+				outputTokens += out;
+			};
+			const usagePayload = (): Record<string, number> =>
+				hasUsage ? { input_tokens: inputTokens, cached_input_tokens: cachedInputTokens, output_tokens: outputTokens } : {};
+			const fail = (category: string, message: string, model: string | null, extra?: { retry_at?: number }): HostReviewReply => ({
+				ysk: "review_reply",
+				id: req.id,
+				ok: false,
+				category,
+				message: sanitizeSingleLine(message).slice(0, 500),
+				model,
+				usage: usagePayload(),
+				...(extra ?? {}),
+			});
+			const failAndRotate = (category: string, message: string, model: string | null): HostReviewReply => {
+				conversationEpoch += 1;
+				return fail(category, message, model);
+			};
+
+			const runEphemeralTurn = (ctx as HostContext).runEphemeralTurn;
+			if (typeof runEphemeralTurn !== "function") {
+				return failAndRotate("unavailable", "Host does not support ctx.runEphemeralTurn", readCurrentModel(ctx) ?? null);
+			}
+			if (childSignal.aborted) return failAndRotate("aborted", "Review aborted", readCurrentModel(ctx) ?? null);
+
+			const requestAbort = new AbortController();
+			let timedOut = false;
+			const timer = ctx.setTimeout(() => { timedOut = true; requestAbort.abort(); }, Math.max(1, Math.floor(req.timeoutSeconds * 1000)));
+			const signal = AbortSignal.any([childSignal, requestAbort.signal]);
+			const checkCancelled = (model: string | null, msg = ""): HostReviewReply | null => {
+				if (childSignal.aborted) return failAndRotate("aborted", msg || "Review aborted", model);
+				if (timedOut || requestAbort.signal.aborted) return failAndRotate("timeout", msg || "Host review timed out", model);
+				return null;
+			};
+			let modelChangeRetries = 0;
+			let maxTokensRetried = false;
+			let lastModel: string | null = null;
+			try {
+				for (let attempt = 0; attempt < MAX_SIDE_TURN_ATTEMPTS; attempt += 1) {
+					const cancelled = checkCancelled(lastModel);
+					if (cancelled) return cancelled;
+					const model = readCurrentModel(ctx);
+					if (model === undefined) return failAndRotate("unavailable", "No active model on session", null);
+					lastModel = model;
+					const retryAt = req.backoff[model];
+					if (typeof retryAt === "number" && retryAt > Date.now() / 1000) return fail("backoff", "", model, { retry_at: retryAt });
+					const includeMaxTokens = !maxTokensUnsupported.has(model);
+					let attemptUsageReported = false;
+					// Passing onUsage without purpose or history suppresses omp's session-file
+					// model_usage journal entry; dedupeReply:false and 64 KiB keep JSON intact.
+					const turnOptions: SideTurnOptions = {
+						promptText: req.prompt,
+						tools: false,
+						minimizeEffort: true,
+						...(includeMaxTokens ? { maxTokens: SIDE_TURN_MAX_TOKENS } : {}),
+						maxContextBytes: req.maxContextBytes,
+						conversationKey: `ysk:${sessionId}:${conversationEpoch}`,
+						dedupeReply: false,
+						replyMaxBytes: SIDE_TURN_REPLY_MAX_BYTES,
+						onUsage: message => { attemptUsageReported = true; addUsage(message); },
+						signal,
+					};
+					try {
+						const result = await runEphemeralTurn.call(ctx, turnOptions);
+						if (!attemptUsageReported) addUsage(result?.assistantMessage);
+						const afterCancel = checkCancelled(model);
+						if (afterCancel) return afterCancel;
+						const stopReason = result?.assistantMessage?.stopReason;
+						if (stopReason !== "stop") {
+							const label = typeof stopReason === "string" && stopReason ? stopReason : "missing";
+							return failAndRotate("incomplete", `Ephemeral turn stopped with reason: ${label}`, model);
+						}
+						return {
+							ysk: "review_reply",
+							id: req.id,
+							ok: true,
+							reply_text: typeof result.replyText === "string" ? result.replyText : "",
+							model,
+							usage: usagePayload(),
+						};
+					} catch (err) {
+						const message = err instanceof Error ? err.message : String(err);
+						const errCancel = checkCancelled(model, message);
+						if (errCancel) return errCancel;
+						const kind = classifySideTurnError(err, message);
+						if (kind === "model_changed") {
+							conversationEpoch += 1;
+							if (modelChangeRetries < MAX_MODEL_CHANGE_RETRIES && attempt + 1 < MAX_SIDE_TURN_ATTEMPTS) {
+								modelChangeRetries += 1;
+								continue;
+							}
+							return fail("model_changed", message, model);
+						}
+						if (kind === "max_tokens") {
+							maxTokensUnsupported.add(model);
+							conversationEpoch += 1;
+							if (includeMaxTokens && !maxTokensRetried && attempt + 1 < MAX_SIDE_TURN_ATTEMPTS) {
+								maxTokensRetried = true;
+								continue;
+							}
+							return fail("error", message, model);
+						}
+						return failAndRotate(kind, message || "Ephemeral turn failed", kind === "unavailable" ? null : model);
+					}
+				}
+				return failAndRotate("error", "Ephemeral turn exceeded maximum attempts", lastModel);
+			} finally {
+				ctx.clearTimer(timer as ReturnType<ExtensionContext["setTimeout"]>);
+			}
+		};
+
 		const runEngine = async (
 			ctx: ExtensionContext,
 			engineArgs: string[],
 			timeoutMs: number,
 			stdin?: string,
+			reviewSessionId?: string,
 		): Promise<ChildResult> => {
-			const child = runChild({
+			const reviewAbort = reviewSessionId !== undefined ? new AbortController() : null;
+			const onLine =
+				reviewSessionId !== undefined && reviewAbort !== null
+					? (line: string, send: (data: string) => void): boolean => {
+							const req = parseReviewRequest(line);
+							if (!req) return false;
+							void runSideTurnRequest(ctx, reviewSessionId, req, reviewAbort.signal)
+								.then(reply => {
+									if (!reviewAbort.signal.aborted) send(`${JSON.stringify(reply)}\n`);
+								})
+								.catch(() => {
+									if (!reviewAbort.signal.aborted) {
+										send(
+											`${JSON.stringify({
+												ysk: "review_reply",
+												id: req.id,
+												ok: false,
+												category: "error",
+												message: "Host review handler failed",
+												model: null,
+												usage: {},
+											})}\n`,
+										);
+									}
+								});
+							return true;
+						}
+					: undefined;
+			const rawChild = runChild({
 				command: pythonBin(),
 				args: [scriptPath, ...engineArgs],
 				stdin,
@@ -387,11 +665,22 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 				timeoutMs,
 				setTimeout: (cb, ms) => ctx.setTimeout(cb, ms),
 				clearTimer: handle => ctx.clearTimer(handle as ReturnType<ExtensionContext["setTimeout"]>),
+				...(onLine ? { onLine, onAbort: () => reviewAbort?.abort() } : {}),
 			});
+			const child: RunningChild = reviewAbort
+				? {
+						promise: rawChild.promise,
+						kill() {
+							reviewAbort.abort();
+							rawChild.kill();
+						},
+					}
+				: rawChild;
 			activeChildren.add(child);
 			try {
 				return await child.promise;
 			} finally {
+				reviewAbort?.abort();
 				activeChildren.delete(child);
 			}
 		};
@@ -621,12 +910,14 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 			try {
 				while (gen === generation && queuedReview !== null && !subagentFocused) {
 					const work = queuedReview;
-					const base = {
+					const spawnModel = readCurrentModel(ctx);
+					const base: Record<string, unknown> = {
 						session_id: work.sessionId,
 						transcript_path: work.transcriptPath,
 						leaf_id: work.leafId,
 						cwd: work.cwd,
 						ignored_in_a_row: Math.min(Math.max(0, ignoredInARow), MAX_IGNORED),
+						...(spawnModel !== undefined ? { model: spawnModel } : {}),
 					};
 					let payload: Record<string, unknown>;
 					if (work.toolCount > 0) {
@@ -641,10 +932,16 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 						queuedReview = null;
 						continue;
 					}
-					const result = await runEngine(ctx, ["omp", "event"], REVIEW_TIMEOUT_MS, JSON.stringify(payload));
+					const result = await runEngine(
+						ctx,
+						["omp", "event"],
+						REVIEW_TIMEOUT_MS,
+						`${JSON.stringify(payload)}\n`,
+						work.sessionId,
+					);
 					if (gen !== generation || (result.killed && !result.timedOut)) break;
-					// Exit 65/69 are recorded by the engine as transcript errors; keep band untouched.
-					if (result.exitCode === 65 || result.exitCode === 69) continue;
+					// Exit 65/69/143 are recorded by the engine (transcript error, unavailable, or abort).
+					if (result.exitCode === 65 || result.exitCode === 69 || result.exitCode === 143) continue;
 					if (result.timedOut || result.exitCode !== 0 || !parseJsonObject(result.stdout)) {
 						ctx.ui.notify("You Should Know: background review failed.", "warning");
 						continue;
@@ -686,6 +983,7 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 		const resetSessionState = async (ctx: ExtensionContext, rebind: boolean, invalidateExisting: boolean): Promise<void> => {
 			if (!isActiveContext(ctx)) return;
 			generation += 1;
+			conversationEpoch += 1;
 			refreshSeq += 1;
 			actionToken += 1;
 			const gen = generation;
@@ -766,6 +1064,7 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 		pi.on("session_tree", safe((_e, ctx) => resetSessionState(ctx, false, true), undefined));
 		pi.on("session_shutdown", safe(async (_e, ctx) => {
 			generation += 1;
+			conversationEpoch += 1;
 			closeDetailOverlay();
 			removeKeyHandler?.();
 			removeKeyHandler = undefined;

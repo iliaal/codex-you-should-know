@@ -36,6 +36,60 @@ def forbid_unstubbed_reviews(monkeypatch):
     monkeypatch.setattr(backend, "review", forbidden)
 
 
+class _HostStdout(io.StringIO):
+    """Intercepts host review_request lines on stdout and pushes replies into stdin."""
+
+    def __init__(self, stdin: _HostStdin, responder) -> None:
+        super().__init__()
+        self._stdin = stdin
+        self._responder = responder
+        self._pending = ""
+        self.requests: list[dict] = []
+        self.result_output = ""
+
+    def write(self, s: str) -> int:
+        self._pending += s
+        while "\n" in self._pending:
+            line, self._pending = self._pending.split("\n", 1)
+            parsed = None
+            try:
+                candidate = json.loads(line)
+                if isinstance(candidate, dict) and candidate.get("ysk") == "review_request":
+                    parsed = candidate
+            except ValueError:
+                pass
+            if parsed is not None:
+                self.requests.append(parsed)
+                reply = self._responder(parsed)
+                if reply is not None:
+                    self._stdin.push(
+                        reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
+                    )
+            else:
+                self.result_output += line + "\n"
+        return len(s)
+
+    def getvalue(self) -> str:
+        return self.result_output + self._pending
+
+
+class _HostStdin:
+    def __init__(self, first_line: str) -> None:
+        self._lines = [first_line]
+
+    def push(self, line: str) -> None:
+        self._lines.append(line if line.endswith("\n") else line + "\n")
+
+    def readline(self, limit: int = -1) -> str:
+        if not self._lines:
+            return ""
+        line = self._lines.pop(0)
+        if limit >= 0 and len(line) > limit:
+            self._lines.insert(0, line[limit:])
+            return line[:limit]
+        return line
+
+
 def run_cli(
     monkeypatch,
     capsys,
@@ -53,10 +107,41 @@ def run_cli(
     return code, captured.out, captured.err
 
 
-def omp_event(monkeypatch, capsys, data_dir: Path, payload: dict) -> tuple[int, str, str]:
-    return run_cli(
-        monkeypatch, capsys, ["--data-dir", str(data_dir), "omp", "event"], stdin_payload=payload
-    )
+def omp_event(
+    monkeypatch, capsys, data_dir: Path, payload: dict, *, host_responder=None
+) -> tuple[int, str, str]:
+    if host_responder is None:
+        return run_cli(
+            monkeypatch,
+            capsys,
+            ["--data-dir", str(data_dir), "omp", "event"],
+            stdin_payload=payload,
+        )
+    stdin = _HostStdin(json.dumps(payload, ensure_ascii=False) + "\n")
+    stdout = _HostStdout(stdin, host_responder)
+    with monkeypatch.context() as scoped:
+        scoped.setattr("sys.stdin", stdin)
+        scoped.setattr("sys.stdout", stdout)
+        code = main(["--data-dir", str(data_dir), "omp", "event"])
+    captured = capsys.readouterr()
+    return code, stdout.getvalue(), captured.err
+
+
+def host_ok_reply(
+    request: dict,
+    response_obj: object,
+    *,
+    model: str = "anthropic/claude-sonnet-4-6",
+    usage: dict[str, int] | None = None,
+) -> dict:
+    return {
+        "ysk": "review_reply",
+        "id": request["id"],
+        "ok": True,
+        "reply_text": json.dumps(response_obj, ensure_ascii=False),
+        "model": model,
+        "usage": {} if usage is None else usage,
+    }
 
 
 def omp_active(
@@ -112,24 +197,26 @@ def settings_finding() -> Finding:
     )
 
 
-def stub_finding_then_confirm(finding: Finding):
-    def review(prompt, schema_path, model=None, timeout=90):
-        if schema_path.name == "confirmation.schema.json":
-            return {
+def stub_finding_then_confirm(finding: Finding, *, model: str = "anthropic/claude-sonnet-4-6"):
+    def respond(request: dict) -> dict:
+        if request["kind"] == "confirmation":
+            body: dict = {
                 "confirmed": True,
                 "reason": "Still unresolved and undisclosed.",
                 "evidence": finding.evidence,
             }
-        return {
-            "no_finding": None,
-            "finding": {
-                **finding._asdict(),
-                "agent_still_working": False,
-                "assistant_claim": False,
-            },
-        }
+        else:
+            body = {
+                "no_finding": None,
+                "finding": {
+                    **finding._asdict(),
+                    "agent_still_working": False,
+                    "assistant_claim": False,
+                },
+            }
+        return host_ok_reply(request, body, model=model)
 
-    return review
+    return respond
 
 
 def test_omp_event_finding_confirmation_active_and_act_lifecycle(
@@ -138,7 +225,7 @@ def test_omp_event_finding_confirmation_active_and_act_lifecycle(
     data_dir = tmp_path / "data"
     transcript = settings_session(tmp_path / "omp-session.jsonl")
     finding = settings_finding()
-    monkeypatch.setattr(backend, "review", stub_finding_then_confirm(finding))
+    responder = stub_finding_then_confirm(finding)
     monkeypatch.setattr(host, "process_info", lambda pid: (1, "/bin/codex", ["codex", "exec"]))
 
     base = {
@@ -148,12 +235,22 @@ def test_omp_event_finding_confirmation_active_and_act_lifecycle(
         "cwd": str(tmp_path),
     }
     code, out, err = omp_event(
-        monkeypatch, capsys, data_dir, {**base, "hook_event_name": "PostToolUse", "tool_count": 6}
+        monkeypatch,
+        capsys,
+        data_dir,
+        {**base, "hook_event_name": "PostToolUse", "tool_count": 6},
+        host_responder=responder,
     )
     assert code == 0, err
     assert json.loads(out)["status"] == "pending"
 
-    code, out, err = omp_event(monkeypatch, capsys, data_dir, {**base, "hook_event_name": "Stop"})
+    code, out, err = omp_event(
+        monkeypatch,
+        capsys,
+        data_dir,
+        {**base, "hook_event_name": "Stop"},
+        host_responder=responder,
+    )
     assert code == 0, err
     note_id = json.loads(out)["note"]["id"]
 
@@ -208,7 +305,11 @@ def test_omp_event_finding_confirmation_active_and_act_lifecycle(
     assert code == 66
 
     code, out, _ = omp_event(
-        monkeypatch, capsys, data_dir, {**base, "session_id": "omp-s2", "hook_event_name": "Stop"}
+        monkeypatch,
+        capsys,
+        data_dir,
+        {**base, "session_id": "omp-s2", "hook_event_name": "Stop"},
+        host_responder=responder,
     )
     assert code == 0
     assert json.loads(out)["status"] == "duplicate"
@@ -219,21 +320,25 @@ def test_omp_act_dismissed_updates_memory_and_suppresses_repeat(
 ) -> None:
     data_dir = tmp_path / "data"
     transcript = settings_session(tmp_path / "s.jsonl")
-    monkeypatch.setattr(backend, "review", stub_finding_then_confirm(settings_finding()))
+    responder = stub_finding_then_confirm(settings_finding())
     base = {
         "hook_event_name": "Stop",
         "transcript_path": str(transcript),
         "leaf_id": "e4",
         "cwd": str(tmp_path),
     }
-    code, out, _ = omp_event(monkeypatch, capsys, data_dir, {**base, "session_id": "omp-d1"})
+    code, out, _ = omp_event(
+        monkeypatch, capsys, data_dir, {**base, "session_id": "omp-d1"}, host_responder=responder
+    )
     assert code == 0
     note_id = json.loads(out)["note"]["id"]
 
     code, out, _ = omp_act(monkeypatch, capsys, data_dir, note_id, "dismissed")
     assert code == 0 and json.loads(out)["status"] == "dismissed"
 
-    code, out, _ = omp_event(monkeypatch, capsys, data_dir, {**base, "session_id": "omp-d2"})
+    code, out, _ = omp_event(
+        monkeypatch, capsys, data_dir, {**base, "session_id": "omp-d2"}, host_responder=responder
+    )
     assert code == 0 and json.loads(out)["status"] == "duplicate"
 
 
@@ -406,6 +511,20 @@ def test_omp_event_exit_65_for_format_and_tree_errors(
             "leaf_id": "l",
             "prompt": "ysk off",
         },
+        {
+            "session_id": "s",
+            "hook_event_name": "Stop",
+            "transcript_path": "/a",
+            "leaf_id": "l",
+            "model": 123,
+        },
+        {
+            "session_id": "s",
+            "hook_event_name": "Stop",
+            "transcript_path": "/a",
+            "leaf_id": "l",
+            "model": "m" * 201,
+        },
     ],
 )
 def test_omp_event_out_of_domain_exits_64(
@@ -457,8 +576,8 @@ def test_omp_confirmation_advancing_same_branch_branch_divergence_and_clear(
     # 1. Same branch advances during confirmation -> withdrawn.
     adv = settings_session(tmp_path / "adv.jsonl")
 
-    def review_with_advance(prompt, schema_path, model=None, timeout=90):
-        if schema_path.name == "confirmation.schema.json":
+    def review_with_advance(request: dict) -> dict:
+        if request["kind"] == "confirmation":
             with adv.open("a", encoding="utf-8") as handle:
                 handle.write(
                     json.dumps(
@@ -466,17 +585,22 @@ def test_omp_confirmation_advancing_same_branch_branch_divergence_and_clear(
                     )
                     + "\n"
                 )
-            return {"confirmed": True, "reason": "Still unresolved", "evidence": finding.evidence}
-        return {
-            "no_finding": None,
-            "finding": {
-                **finding._asdict(),
-                "agent_still_working": False,
-                "assistant_claim": False,
+            return host_ok_reply(
+                request,
+                {"confirmed": True, "reason": "Still unresolved", "evidence": finding.evidence},
+            )
+        return host_ok_reply(
+            request,
+            {
+                "no_finding": None,
+                "finding": {
+                    **finding._asdict(),
+                    "agent_still_working": False,
+                    "assistant_claim": False,
+                },
             },
-        }
+        )
 
-    monkeypatch.setattr(backend, "review", review_with_advance)
     code, out, _ = omp_event(
         monkeypatch,
         capsys,
@@ -488,6 +612,7 @@ def test_omp_confirmation_advancing_same_branch_branch_divergence_and_clear(
             "leaf_id": "e4",
             "cwd": str(tmp_path),
         },
+        host_responder=review_with_advance,
     )
     assert code == 0
     res = json.loads(out)
@@ -514,7 +639,6 @@ def test_omp_confirmation_advancing_same_branch_branch_divergence_and_clear(
         ),
     ):
         tpath = settings_session(tmp_path / f"{sid}.jsonl")
-        monkeypatch.setattr(backend, "review", stub_finding_then_confirm(finding))
         code, out, _ = omp_event(
             monkeypatch,
             capsys,
@@ -527,12 +651,12 @@ def test_omp_confirmation_advancing_same_branch_branch_divergence_and_clear(
                 "cwd": str(tmp_path),
                 "tool_count": 6,
             },
+            host_responder=stub_finding_then_confirm(finding),
         )
         assert code == 0 and json.loads(out)["status"] == "pending"
         with tpath.open("a", encoding="utf-8") as handle:
             for row in append_rows:
                 handle.write(json.dumps(row) + "\n")
-        monkeypatch.setattr(backend, "review", lambda *args, **kwargs: clear_response())
         code, out, _ = omp_event(
             monkeypatch,
             capsys,
@@ -544,6 +668,7 @@ def test_omp_confirmation_advancing_same_branch_branch_divergence_and_clear(
                 "leaf_id": next_leaf,
                 "cwd": str(tmp_path),
             },
+            host_responder=lambda req: host_ok_reply(req, clear_response()),
         )
         assert code == 0 and json.loads(out)["status"] == "clear"
         state = State(data_dir)
@@ -557,7 +682,6 @@ def test_omp_confirmation_advancing_same_branch_branch_divergence_and_clear(
 def test_omp_mute_productions_and_active_honoring(tmp_path: Path, monkeypatch, capsys) -> None:
     data_dir = tmp_path / "data"
     transcript = settings_session(tmp_path / "m.jsonl")
-    monkeypatch.setattr(backend, "review", stub_finding_then_confirm(settings_finding()))
     stop_payload = {
         "session_id": "mute-s",
         "hook_event_name": "Stop",
@@ -565,7 +689,13 @@ def test_omp_mute_productions_and_active_honoring(tmp_path: Path, monkeypatch, c
         "leaf_id": "e4",
         "cwd": str(tmp_path),
     }
-    code, out, _ = omp_event(monkeypatch, capsys, data_dir, stop_payload)
+    code, out, _ = omp_event(
+        monkeypatch,
+        capsys,
+        data_dir,
+        stop_payload,
+        host_responder=stub_finding_then_confirm(settings_finding()),
+    )
     assert code == 0 and json.loads(out)["status"] == "finding"
 
     code, out, _ = omp_event(
@@ -682,17 +812,11 @@ def test_omp_two_notes_queued_oldest_first_and_skip_flag(
     assert [n["id"] for n in json.loads(out)["notes"]] == [id2]
 
 
-def test_omp_reviewer_model_never_uses_omp_session_model(
+def test_omp_reviewer_uses_host_reply_model_and_ignores_config_model(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     data_dir = tmp_path / "data"
     transcript = settings_session(tmp_path / "model.jsonl")
-    seen_models: list[str | None] = []
-    monkeypatch.setattr(
-        backend,
-        "review",
-        lambda p, s, model=None, timeout=90: (seen_models.append(model), clear_response())[1],
-    )
 
     base = {
         "hook_event_name": "Stop",
@@ -705,10 +829,13 @@ def test_omp_reviewer_model_never_uses_omp_session_model(
         capsys,
         data_dir,
         {**base, "session_id": "m1", "model": "anthropic/claude-opus-4-6"},
+        host_responder=lambda req: host_ok_reply(
+            req, clear_response(), model="anthropic/claude-opus-4-6"
+        ),
     )
     assert code == 0
     res1 = json.loads(out)
-    assert res1["model"] is None and res1["model_source"] == "cli_default"
+    assert res1["model"] == "anthropic/claude-opus-4-6" and res1["model_source"] == "host"
 
     (data_dir / "config.toml").write_text('model = "gpt-5.4"\n', encoding="utf-8")
     code, out, _ = omp_event(
@@ -716,11 +843,21 @@ def test_omp_reviewer_model_never_uses_omp_session_model(
         capsys,
         data_dir,
         {**base, "session_id": "m2", "model": "anthropic/claude-sonnet-4-6"},
+        host_responder=lambda req: host_ok_reply(
+            req, clear_response(), model="anthropic/claude-sonnet-4-6"
+        ),
     )
     assert code == 0
     res2 = json.loads(out)
-    assert res2["model"] == "gpt-5.4" and res2["model_source"] == "config"
-    assert seen_models == [None, "gpt-5.4"]
+    assert res2["model"] == "anthropic/claude-sonnet-4-6" and res2["model_source"] == "host"
+
+    code, out, _ = run_cli(monkeypatch, capsys, ["--data-dir", str(data_dir), "status"])
+    assert code == 0
+    report = json.loads(out)
+    assert {(row["model"], row["model_source"]) for row in report["model_usage"]} == {
+        ("anthropic/claude-opus-4-6", "host"),
+        ("anthropic/claude-sonnet-4-6", "host"),
+    }
 
 
 def test_omp_unknown_entries_succeed_and_surface_in_status(
@@ -741,7 +878,6 @@ def test_omp_unknown_entries_succeed_and_surface_in_status(
             tool_result_entry("e2", "e1", "tc1", "Did the thing"),
         ],
     )
-    monkeypatch.setattr(backend, "review", lambda *args, **kwargs: clear_response())
     code, out, _ = omp_event(
         monkeypatch,
         capsys,
@@ -753,6 +889,7 @@ def test_omp_unknown_entries_succeed_and_surface_in_status(
             "leaf_id": "e2",
             "cwd": str(tmp_path),
         },
+        host_responder=lambda req: host_ok_reply(req, clear_response()),
     )
     assert code == 0 and json.loads(out)["status"] == "clear"
     code, out, _ = run_cli(monkeypatch, capsys, ["--data-dir", str(data_dir), "status"])

@@ -47,11 +47,18 @@ function createHarness(
 		cwd?: string;
 		branch?: Array<Record<string, unknown>>;
 		customRunner?: ChildRunner;
+		scriptPath?: string;
+		runEphemeralTurn?: ((options: any) => Promise<any>) | undefined;
+		models?: { current?: () => { provider: string; id: string } | undefined };
+		setTimeout?: (cb: () => void, ms: number) => unknown;
+		clearTimer?: (handle: unknown) => void;
 	},
 ) {
 	const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
 	const commands = new Map<string, (args: string, ctx: any) => Promise<void>>();
 	const appendedEntries: Array<{ customType: string; data: any }> = [];
+	const sendMessageCalls: any[] = [];
+	const sendUserMessageCalls: any[] = [];
 	const calls: ChildRequest[] = [];
 	const notifications: Array<{ message: string; type?: string }> = [];
 	const widgets = new Map<string, { content: any; options: any }>();
@@ -88,6 +95,12 @@ function createHarness(
 			appendedEntries.push({ customType, data });
 			branch = [...branch, { id: `custom-${appendedEntries.length}`, type: "custom", customType, data }];
 		},
+		sendMessage(msg: any) {
+			sendMessageCalls.push(msg);
+		},
+		sendUserMessage(msg: any) {
+			sendUserMessageCalls.push(msg);
+		},
 	};
 
 	const ctx: any = {
@@ -95,8 +108,10 @@ function createHarness(
 		hasUI: overrides?.hasUI ?? true,
 		cwd: overrides?.cwd ?? "/tmp/project",
 		agent: { kind: overrides?.agentKind ?? "main", id: "Main", name: "main", depth: 0 },
-		setTimeout: () => nextTimerId++,
-		clearTimer: () => {},
+		setTimeout: overrides?.setTimeout ?? (() => nextTimerId++),
+		clearTimer: overrides?.clearTimer ?? (() => {}),
+		...(overrides && "runEphemeralTurn" in overrides ? { runEphemeralTurn: overrides.runEphemeralTurn } : {}),
+		...(overrides?.models ? { models: overrides.models } : {}),
 		sessionManager: {
 			getBranch: () => branch,
 			getSessionId: () => overrides?.sessionId ?? "sess-1",
@@ -140,7 +155,10 @@ function createHarness(
 		},
 	};
 
-	createYouShouldKnowExtension({ runChild: runner, scriptPath: "/fake/you_should_know.py" })(pi);
+	createYouShouldKnowExtension({
+		runChild: runner,
+		scriptPath: overrides?.scriptPath ?? "/fake/you_should_know.py",
+	})(pi);
 
 	async function emit(eventName: string, event: any = { type: eventName }) {
 		let last: any;
@@ -162,7 +180,8 @@ function createHarness(
 	}
 
 	return {
-		ctx, calls, notifications, widgets, setEditorCalls, pasteCalls, appendedEntries, activeKeyHandlers,
+		ctx, calls, notifications, widgets, setEditorCalls, pasteCalls, appendedEntries, sendMessageCalls,
+		sendUserMessageCalls, activeKeyHandlers,
 		getKeyHandlerRegistrations: () => keyHandlerRegistrations,
 		setEditorTextRaw: (text: string) => { editorText = text; },
 		setBranch: (next: Array<Record<string, unknown>>) => { branch = next; },
@@ -904,5 +923,406 @@ describe("omp You Should Know extension", () => {
 			expect(afterReturn).toEqual(withPendingStop ? ["Stop", "active"] : ["active"]);
 			expect(h.renderBand(80)?.[0]).toBe(`Heads up · ${expectedSummary}`);
 		}
+	});
+});
+
+function reviewReq(id: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
+	return { ysk: "review_request", id, kind: "finding", prompt: "p", timeout_seconds: 30, max_context_bytes: 960_000, backoff: {}, ...extra };
+}
+
+function writeOmpTranscriptFixture(filePath: string, suffix = ""): void {
+	const rows = [
+		{ type: "session", version: 3, id: "sess-real", timestamp: "2026-12-21T00:00:00Z", cwd: path.dirname(filePath) },
+		{ type: "message", id: "e1", parentId: null, message: { role: "user", content: `Update settings safely.${suffix}` } },
+		{ type: "message", id: "e2", parentId: "e1", message: { role: "assistant", content: [{ type: "toolCall", id: "tc1", name: "write", arguments: { path: "settings.json" } }], stopReason: "toolUse" } },
+		{ type: "message", id: "e3", parentId: "e2", message: { role: "toolResult", toolCallId: "tc1", content: [{ type: "text", text: `Wrote settings.json dropping theme and font.${suffix}` }] } },
+		{ type: "message", id: "e4", parentId: "e3", message: { role: "assistant", content: [{ type: "text", text: "Done." }], stopReason: "stop" } },
+	];
+	fs.writeFileSync(filePath, `${rows.map(r => JSON.stringify(r)).join("\n")}\n`, "utf8");
+}
+
+function createProtocolDriver(requestsToSend: Array<Record<string, unknown>>, finalResult: ChildResult = okJson({ status: "clear" })) {
+	const receivedReplies: Array<Record<string, unknown>> = [];
+	const runner: ChildRunner = request => {
+		if (!request.args.includes("event") || !request.onLine) {
+			return { promise: Promise.resolve(okJson({ notes: [], notices: [] })), kill() {} };
+		}
+		let idx = 0;
+		let killed = false;
+		let resolveOuter!: (res: ChildResult) => void;
+		const promise = new Promise<ChildResult>(resolve => { resolveOuter = resolve; });
+		const sendNext = () => {
+			if (killed) return;
+			if (idx >= requestsToSend.length) { resolveOuter(finalResult); return; }
+			const routed = request.onLine!(JSON.stringify(requestsToSend[idx++]!), replyLine => {
+				receivedReplies.push(JSON.parse(replyLine));
+				queueMicrotask(sendNext);
+			});
+			expect(routed).toBe(true);
+		};
+		queueMicrotask(sendNext);
+		return {
+			promise,
+			kill() { killed = true; request.onAbort?.(); resolveOuter({ exitCode: 143, stdout: "", stderr: "", timedOut: false, killed: true }); },
+		};
+	};
+	return { runner, receivedReplies };
+}
+
+async function waitUntil(pred: () => boolean, timeoutMs = 5000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!pred()) {
+		if (Date.now() >= deadline) throw new Error("Timed out waiting for condition");
+		await new Promise(resolve => globalThis.setTimeout(resolve, 10));
+	}
+}
+
+describe("omp in-process side-turn reviewer", () => {
+	test("Stop review with real Python engine follows session model, /model switch, options, and usage without session mutations", async () => {
+		const root = path.resolve(import.meta.dir, "..");
+		const scriptPath = path.join(root, "scripts", "you_should_know.py");
+		const tmpDir = fs.mkdtempSync(path.join("/tmp", "ysk-omp-sideturn-"));
+		const dataDir = path.join(tmpDir, "data");
+		const sessionFile = path.join(tmpDir, "session.jsonl");
+		writeOmpTranscriptFixture(sessionFile);
+		const prevDataDir = process.env.YSK_DATA_DIR;
+		process.env.YSK_DATA_DIR = dataDir;
+		try {
+			let currentModel = { provider: "anthropic", id: "claude-opus-4-6" };
+			const seenOptions: any[] = [];
+			let callNo = 0;
+			const h = createHarness(() => okJson({}), {
+				customRunner: defaultChildRunner,
+				scriptPath,
+				sessionId: "sess-real",
+				sessionFile,
+				cwd: tmpDir,
+				branch: [{ id: "e1" }, { id: "e4" }],
+				setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
+				clearTimer: handle => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
+				models: { current: () => currentModel },
+				runEphemeralTurn: async opts => {
+					seenOptions.push(opts);
+					callNo += 1;
+					if (callNo === 1) {
+						opts.onUsage({ usage: { input: 100, cacheRead: 25, output: 15 } });
+						opts.onUsage({ usage: { input: 40, cacheRead: 5, output: 10 } });
+						return {
+							replyText: JSON.stringify({
+								no_finding: null,
+								finding: { topic: "settings.json dropped keys", summary: "Writing settings.json dropped theme and font.", explanation: "Tool output showed keys were lost.", evidence: ["Wrote settings.json dropping theme and font."], agent_still_working: false, assistant_claim: false },
+							}),
+							assistantMessage: { stopReason: "stop", usage: { input: 40, cacheRead: 5, output: 10 } },
+						};
+					}
+					if (callNo === 2) {
+						opts.onUsage({ usage: { input: 80, cacheRead: 10, output: 20 } });
+						return {
+							replyText: JSON.stringify({ confirmed: true, reason: "Still unresolved.", evidence: ["Wrote settings.json dropping theme and font."] }),
+							assistantMessage: { stopReason: "stop", usage: { input: 80, cacheRead: 10, output: 20 } },
+						};
+					}
+					opts.onUsage({ usage: { input: 50, cacheRead: 0, output: 12 } });
+					return {
+						replyText: JSON.stringify({ finding: null, no_finding: { category: "no_concern", reason: "No new concern." } }),
+						assistantMessage: { stopReason: "stop", usage: { input: 50, cacheRead: 0, output: 12 } },
+					};
+				},
+			});
+
+			await h.emit("session_start");
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => h.widgets.has(WIDGET_KEY));
+
+			expect(h.renderBand(100)?.[0]).toBe("Heads up · Writing settings.json dropped theme and font.");
+			expect(seenOptions).toHaveLength(2);
+			for (const opts of seenOptions) {
+				expect(opts).toMatchObject({ tools: false, minimizeEffort: true, maxTokens: 8192, maxContextBytes: 960_000, dedupeReply: false, replyMaxBytes: 65_536 });
+				expect(opts.conversationKey).toMatch(/^ysk:sess-real:\d+$/);
+				expect(typeof opts.onUsage).toBe("function");
+				expect(opts.signal).toBeInstanceOf(AbortSignal);
+				expect("purpose" in opts).toBe(false);
+				expect("history" in opts).toBe(false);
+			}
+			expect(h.appendedEntries).toHaveLength(0);
+			expect(h.sendMessageCalls).toHaveLength(0);
+			expect(h.sendUserMessageCalls).toHaveLength(0);
+
+			currentModel = { provider: "openai", id: "gpt-5" };
+			writeOmpTranscriptFixture(sessionFile, " [turn 2]");
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => callNo === 3);
+			await h.runCommand("ysk", "status");
+			const status = JSON.parse(h.notifications.at(-1)!.message);
+			const byModel = new Map<string, any>(status.model_usage.map((r: any) => [r.model, r]));
+			expect(byModel.get("anthropic/claude-opus-4-6")).toMatchObject({ model_source: "host", model_calls: 2, input_tokens: 220, cached_input_tokens: 40, output_tokens: 45 });
+			expect(byModel.get("openai/gpt-5")).toMatchObject({ model_source: "host", model_calls: 1, input_tokens: 50, output_tokens: 12 });
+		} finally {
+			if (prevDataDir === undefined) delete process.env.YSK_DATA_DIR;
+			else process.env.YSK_DATA_DIR = prevDataDir;
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+
+	test("event model is read at child spawn time rather than review queue time", async () => {
+		let currentModel = { provider: "anthropic", id: "claude-opus-4-6" };
+		const deferreds: DeferredChild[] = [];
+		const customRunner: ChildRunner = request => {
+			let resolve!: (res: ChildResult) => void;
+			const promise = new Promise<ChildResult>(r => { resolve = r; });
+			const entry: DeferredChild = { request, killed: false, resolve };
+			deferreds.push(entry);
+			return { promise, kill() { entry.killed = true; resolve({ exitCode: null, stdout: "", stderr: "", timedOut: false, killed: true }); } };
+		};
+		const h = createHarness(() => okJson({}), { customRunner, models: { current: () => currentModel } });
+		await h.emit("tool_result", { toolCallId: "t1", isError: false });
+		await h.emit("turn_end");
+		expect(JSON.parse(deferreds[0]!.request.stdin!).model).toBe("anthropic/claude-opus-4-6");
+
+		await h.emit("agent_end", { willContinue: false });
+		currentModel = { provider: "openai", id: "gpt-5" };
+		deferreds[0]!.resolve(okJson({ status: "skipped" }));
+		await h.flush();
+		deferreds[1]!.resolve(okJson({ notes: [], notices: [] }));
+		await h.flush();
+		expect(JSON.parse(deferreds[2]!.request.stdin!).model).toBe("openai/gpt-5");
+		deferreds[2]!.resolve(okJson({ status: "clear" }));
+	});
+
+	test("maxTokens rejection retries once without maxTokens on rotated key and memoizes provider/id", async () => {
+		for (const variant of [
+			"Model openai-codex/gpt-5 (openai-codex-responses) does not support maxTokens for ephemeral turns.",
+			"Model anthropic/claude-budget (anthropic) requires budget thinking and cannot preserve maxTokens for ephemeral turns.",
+		]) {
+			let activeModel = variant.includes("openai-codex")
+				? { provider: "openai-codex", id: "gpt-5" }
+				: { provider: "anthropic", id: "claude-budget" };
+			const calls: any[] = [];
+			const driver = createProtocolDriver([reviewReq(1), reviewReq(2, { kind: "confirmation" })]);
+			const h = createHarness(() => okJson({}), {
+				customRunner: driver.runner,
+				models: { current: () => activeModel },
+				runEphemeralTurn: async opts => {
+					calls.push(opts);
+					if (calls.length === 1) throw new Error(variant);
+					return { replyText: '{"ok":true}', assistantMessage: { stopReason: "stop" } };
+				},
+			});
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => driver.receivedReplies.length === 2);
+
+			expect(calls).toHaveLength(3);
+			expect(calls[0]!.maxTokens).toBe(8192);
+			expect("maxTokens" in calls[1]!).toBe(false);
+			expect(calls[1]!.conversationKey).not.toBe(calls[0]!.conversationKey);
+			expect("maxTokens" in calls[2]!).toBe(false);
+			expect(driver.receivedReplies.every(r => r.ok === true)).toBe(true);
+
+			activeModel = { provider: "google", id: "gemini-3" };
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => driver.receivedReplies.length === 4);
+			expect(calls[3]!.maxTokens).toBe(8192);
+		}
+	});
+
+	test("model/session changed rotates key, re-reads current(), retries up to 2 times then yields model_changed", async () => {
+		for (const msg of [
+			"Active model changed during ephemeral turn; retry.",
+			"Active session changed during ephemeral turn; retry.",
+		]) {
+			let activeModel = { provider: "anthropic", id: "claude-opus-4-6" };
+			const seenKeys: string[] = [];
+			let attempts = 0;
+			const recoverDriver = createProtocolDriver([reviewReq(1)]);
+			const h1 = createHarness(() => okJson({}), {
+				customRunner: recoverDriver.runner,
+				models: { current: () => activeModel },
+				runEphemeralTurn: async opts => {
+					seenKeys.push(opts.conversationKey);
+					if (++attempts === 1) { activeModel = { provider: "openai", id: "gpt-5" }; throw new Error(msg); }
+					return { replyText: "{}", assistantMessage: { stopReason: "stop" } };
+				},
+			});
+			await h1.emit("agent_end", { willContinue: false });
+			await waitUntil(() => recoverDriver.receivedReplies.length === 1);
+			expect(attempts).toBe(2);
+			expect(seenKeys[1]).not.toBe(seenKeys[0]);
+			expect(recoverDriver.receivedReplies[0]).toMatchObject({ ok: true, model: "openai/gpt-5" });
+
+			const exhaustKeys: string[] = [];
+			const exhaustDriver = createProtocolDriver([reviewReq(1)]);
+			const h2 = createHarness(() => okJson({}), {
+				customRunner: exhaustDriver.runner,
+				models: { current: () => ({ provider: "anthropic", id: "claude-opus-4-6" }) },
+				runEphemeralTurn: async opts => { exhaustKeys.push(opts.conversationKey); throw new Error(msg); },
+			});
+			await h2.emit("agent_end", { willContinue: false });
+			await waitUntil(() => exhaustDriver.receivedReplies.length === 1);
+			expect(exhaustKeys).toHaveLength(3);
+			expect(new Set(exhaustKeys).size).toBe(3);
+			expect(exhaustDriver.receivedReplies[0]).toMatchObject({ ok: false, category: "model_changed" });
+		}
+	});
+
+	test("stopReason gate rejects non-stop completions without forwarding reply text and rotates key", async () => {
+		const reasons: Array<string | undefined> = ["length", "toolUse", "error", "aborted", undefined, "mystery"];
+		const driver = createProtocolDriver(reasons.map((_, i) => reviewReq(i + 1)));
+		let idx = 0;
+		const seenKeys: string[] = [];
+		const h = createHarness(() => okJson({}), {
+			customRunner: driver.runner,
+			models: { current: () => ({ provider: "anthropic", id: "claude-sonnet-4-6" }) },
+			runEphemeralTurn: async opts => {
+				seenKeys.push(opts.conversationKey);
+				const stopReason = reasons[idx++];
+				return {
+					replyText: '{"finding":null,"no_finding":{"category":"no_concern","reason":"valid json"}}',
+					assistantMessage: stopReason === undefined ? {} : { stopReason },
+				};
+			},
+		});
+		await h.emit("agent_end", { willContinue: false });
+		await waitUntil(() => driver.receivedReplies.length === reasons.length);
+		expect(new Set(seenKeys).size).toBe(reasons.length);
+		for (const reply of driver.receivedReplies) {
+			expect(reply).toMatchObject({ ok: false, category: "incomplete" });
+			expect("reply_text" in reply).toBe(false);
+		}
+	});
+
+	test("backoff gate blocks limited model on retry, evidence-retry, and confirmation while allowing other model", async () => {
+		const future = Math.floor(Date.now() / 1000) + 300;
+		const backoff = { "provider/limited": future };
+		let activeModel = { provider: "provider", id: "open" };
+		const calledModels: string[] = [];
+		const driver = createProtocolDriver([reviewReq(1, { backoff }), reviewReq(2, { kind: "confirmation", backoff })]);
+		const h = createHarness(() => okJson({}), {
+			customRunner: driver.runner,
+			models: { current: () => activeModel },
+			runEphemeralTurn: async () => {
+				calledModels.push(`${activeModel.provider}/${activeModel.id}`);
+				if (calledModels.length === 1) {
+					activeModel = { provider: "provider", id: "limited" };
+					throw new Error("Active model changed during ephemeral turn; retry.");
+				}
+				return { replyText: "{}", assistantMessage: { stopReason: "stop" } };
+			},
+		});
+		await h.emit("agent_end", { willContinue: false });
+		await waitUntil(() => driver.receivedReplies.length === 2);
+		expect(driver.receivedReplies[0]).toMatchObject({ ok: false, category: "backoff", model: "provider/limited", retry_at: future });
+		expect(driver.receivedReplies[1]).toMatchObject({ ok: false, category: "backoff", model: "provider/limited", retry_at: future });
+		expect(calledModels).toEqual(["provider/open"]);
+
+		activeModel = { provider: "provider", id: "open" };
+		const driver2 = createProtocolDriver([reviewReq(1, { backoff })]);
+		const h2 = createHarness(() => okJson({}), {
+			customRunner: driver2.runner,
+			models: { current: () => activeModel },
+			runEphemeralTurn: async () => {
+				calledModels.push(`${activeModel.provider}/${activeModel.id}`);
+				return { replyText: "{}", assistantMessage: { stopReason: "stop" } };
+			},
+		});
+		await h2.emit("agent_end", { willContinue: false });
+		await waitUntil(() => driver2.receivedReplies.length === 1);
+		expect(driver2.receivedReplies[0]).toMatchObject({ ok: true, model: "provider/open" });
+		expect(calledModels).toEqual(["provider/open", "provider/open"]);
+	});
+
+	test("abort via killAndAwaitChildren on clear, branch, tree, switch, and shutdown aborts side turn", async () => {
+		for (const trigger of ["session_clear", "session_branch", "session_tree", "session_switch", "session_shutdown"] as const) {
+			let capturedSignal: AbortSignal | undefined;
+			let childKilled = false;
+			const runner: ChildRunner = request => {
+				if (!request.args.includes("event") || !request.onLine) {
+					return { promise: Promise.resolve(okJson({ notes: [], notices: [] })), kill() {} };
+				}
+				let resolveOuter!: (res: ChildResult) => void;
+				const promise = new Promise<ChildResult>(resolve => { resolveOuter = resolve; });
+				queueMicrotask(() => { request.onLine!(JSON.stringify(reviewReq(1)), () => {}); });
+				return {
+					promise,
+					kill() { childKilled = true; resolveOuter({ exitCode: 143, stdout: "", stderr: "", timedOut: false, killed: true }); },
+				};
+			};
+			const h = createHarness(() => okJson({}), {
+				customRunner: runner,
+				models: { current: () => ({ provider: "anthropic", id: "claude-opus-4-6" }) },
+				runEphemeralTurn: opts => new Promise((_, reject) => {
+					capturedSignal = opts.signal;
+					opts.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+				}),
+			});
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => capturedSignal !== undefined);
+			expect(capturedSignal!.aborted).toBe(false);
+			await h.emit(trigger);
+			expect(capturedSignal!.aborted).toBe(true);
+			expect(childKilled).toBe(true);
+			expect(h.widgets.has(WIDGET_KEY)).toBe(false);
+		}
+	});
+
+	test("unavailable, tools_unsupported, context_limit, error categories, timeout, and epoch rotation", async () => {
+		for (const mode of ["no-fn", "no-model"] as const) {
+			let turnCalls = 0;
+			const driver = createProtocolDriver(
+				[reviewReq(1)],
+				{ exitCode: 69, stdout: JSON.stringify({ status: "unavailable" }), stderr: "", timedOut: false, killed: false },
+			);
+			const h = createHarness(() => okJson({}), {
+				customRunner: driver.runner,
+				models: { current: () => (mode === "no-model" ? undefined : { provider: "anthropic", id: "claude-opus-4-6" }) },
+				runEphemeralTurn: mode === "no-fn" ? undefined : async () => { turnCalls += 1; return { replyText: "{}", assistantMessage: { stopReason: "stop" } }; },
+			});
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => driver.receivedReplies.length === 1);
+			await h.flush();
+			expect(turnCalls).toBe(0);
+			expect(driver.receivedReplies[0]).toMatchObject({ ok: false, category: "unavailable" });
+			expect(h.widgets.has(WIDGET_KEY)).toBe(false);
+			expect(h.notifications).toHaveLength(0);
+		}
+
+		const cases: Array<[string, string]> = [
+			["Model cursor/auto (cursor) does not support tools: false for ephemeral turns.", "tools_unsupported"],
+			["Model bedrock/claude (bedrock) cannot support tools: false with historical tool calls.", "tools_unsupported"],
+			["Ephemeral turn context exceeds the configured 960000-byte limit.", "context_limit"],
+			["HTTP 429 Too Many Requests; retry-after: 60", "error"],
+			["HTTP 401 unauthorized invalid_api_key", "error"],
+			["stream disconnected by peer", "error"],
+			["unclassified provider failure", "error"],
+		];
+		const driver = createProtocolDriver(cases.map((_, i) => reviewReq(i + 1)));
+		let idx = 0;
+		const seenOpts: any[] = [];
+		const h = createHarness(() => okJson({}), {
+			customRunner: driver.runner,
+			models: { current: () => ({ provider: "anthropic", id: "claude-opus-4-6" }) },
+			runEphemeralTurn: async opts => { seenOpts.push(opts); throw new Error(cases[idx++]![0]); },
+		});
+		await h.emit("agent_end", { willContinue: false });
+		await waitUntil(() => driver.receivedReplies.length === cases.length);
+		expect(seenOpts).toHaveLength(cases.length);
+		expect(seenOpts.every(o => o.tools === false)).toBe(true);
+		expect(new Set(seenOpts.map(o => o.conversationKey)).size).toBe(cases.length);
+		expect(driver.receivedReplies.map(r => r.category)).toEqual(cases.map(c => c[1]));
+
+		let timeoutCb: (() => void) | null = null;
+		const timeoutDriver = createProtocolDriver([reviewReq(1, { timeout_seconds: 5 })]);
+		const hTimeout = createHarness(() => okJson({}), {
+			customRunner: timeoutDriver.runner,
+			models: { current: () => ({ provider: "anthropic", id: "claude-opus-4-6" }) },
+			setTimeout: cb => { timeoutCb = cb; return 1; },
+			clearTimer: () => {},
+			runEphemeralTurn: opts => new Promise((_, reject) => {
+				opts.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+				queueMicrotask(() => timeoutCb?.());
+			}),
+		});
+		await hTimeout.emit("agent_end", { willContinue: false });
+		await waitUntil(() => timeoutDriver.receivedReplies.length === 1);
+		expect(timeoutDriver.receivedReplies[0]).toMatchObject({ ok: false, category: "timeout" });
 	});
 });

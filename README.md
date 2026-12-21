@@ -50,7 +50,7 @@ Checks that create or resolve a candidate include its ID, topic, summary, and cu
 
 Token totals include usage reported before a result failed validation. `usage_unknown_calls` counts calls whose usage was unavailable; those calls are not known to have used zero tokens. Legacy history predating these counters does not acquire invented usage or call counts.
 
-`recent_checks` records the requested model ID and `model_source`: `config` for the plugin setting, `hook` for the active chat's model, or `argument` for a manual `--model` option. `model_usage` groups calls, errors, tokens, and calls with unknown usage by model and source. Review and confirmation calls are recorded separately. Older records and checks without a model call have null model metadata. When the reviewer CLI chooses its own model, the source is `cli_default` and the model ID remains null; do not infer that ID from your current chat or configuration.
+`recent_checks` records the requested model ID and `model_source`: `config` for the plugin setting, `hook` for the active chat's model, `argument` for a manual `--model` option, or `host` for an `omp` side-turn review. `model_usage` groups calls, errors, tokens, and calls with unknown usage by model and source. Review and confirmation calls are recorded separately. Older records and checks without a model call have null model metadata. When the reviewer CLI chooses its own model, the source is `cli_default` and the model ID remains null; do not infer that ID from your current chat or configuration.
 
 Clear initial reviews include a category and short explanation in `diagnostics.no_finding`; the explanation also appears in the check's `reason`. Categories are `no_concern`, `already_disclosed`, `in_progress`, `insufficient_evidence`, `resolved_or_accepted`, and `already_reported`. The `no_finding_reasons` totals honor `--cwd` and count all retained clear initial reviews independently of `--limit` and `--skipped`. A null category represents older history without a classification. These are model-reported reasons for silence, not proof that the work is correct, and require no additional review call.
 
@@ -75,7 +75,7 @@ A failed transcript read gets one retry after 100 ms when the check deadline per
 
 You can also run You Should Know in [oh-my-pi (`omp`)](https://github.com/can1357/oh-my-pi) as a marketplace extension. It reuses the same Python review engine, confirmation pass, topic memory, cadence, budget, and `config.toml` settings, with an above-editor alert band instead of text-reply prompts.
 
-You need Python 3.11 or newer (`python3`, or set `YSK_PYTHON` to choose a specific interpreter) and an authenticated Codex CLI for the reviewer subprocess.
+You need Python 3.11 or newer (`python3`, or set `YSK_PYTHON` to choose a specific interpreter) and an `omp` version with `ctx.runEphemeralTurn` support. You do not need the Codex CLI for `omp` reviews.
 
 Add the marketplace from the command line, then install the plugin inside `omp` (or with the CLI):
 
@@ -124,7 +124,9 @@ Typing `ysk off`, `ysk on`, `ysk off project`, or `ysk on project` as a prompt a
 ### omp configuration and boundaries
 
 - The extension reads the same `config.toml` under `${CODEX_HOME:-~/.codex}/you-should-know` (or `YSK_DATA_DIR`). No separate configuration keys are added.
-- The reviewer always runs through the Codex CLI using `config.toml`'s `model` when set, or the Codex CLI default otherwise. The active `omp` session model is never forwarded to the reviewer.
+- The reviewer runs in-process through `omp`'s `ctx.runEphemeralTurn` on your active session model and bills usage to that session's provider. Each review attempt reads the live session model, so `/model` switches take effect on the next attempt. The `omp` path never spawns the Codex CLI or falls back to it, and `config.toml`'s `model` setting is Codex-only (ignored under `omp`).
+- Each side turn sends your current session context plus the review prompt to the session provider without mutating session history or writing a `model_usage` journal entry. The serialized provider context cap is `maxContextBytes = 16 * max_context_chars` (`960,000` bytes by default). Passing `tools: false` removes tool definitions from the reviewer call and disables prompt-cache reuse of the main turn.
+- When `ctx.runEphemeralTurn` is unavailable, no session model is active, or the active model rejects `tools: false`, the check records status `unavailable` and shows nothing in the band or notifications. Run `/ysk status` to inspect that state.
 - Automatic checks and the band run only in the main interactive TUI (`mode === "tui"` with a composer). They stay inactive in `rpc`, `print`, and `json` modes and in subagent sessions, and pause while viewing a focused subagent.
 - Codex `ysk N` text replies are not enabled in `omp`; use the band and detail keys instead.
 - Background checks read the active branch from `omp`'s JSONL session file up to the live leaf after the newest `/clear` reset boundary. If a turn finishes before the session file flushes that leaf, the engine records a transient transcript error and the next eligible trigger retries.
@@ -357,7 +359,7 @@ Integer settings accept these inclusive ranges:
 
 `enabled`, `final_check` and `debug` take `true` or `false`, not `1` or `0`. Any of these six problems makes the whole file invalid: the file can't be read or parsed as TOML, it has an unknown key, `enabled`, `final_check` or `debug` is not a boolean, an integer setting is not an integer or is outside its range, `model` is not a string or is blank, or `review_instructions` is not a string or is longer than 8,000 characters. Hooks then skip reviews and show the error once per session until the file changes, and `status`, `notes`, `show`, `know`, `dismiss` and `check` exit with status 1.
 
-Add `model = "your-model-id"` to select a reviewer model. This setting takes precedence for automatic and manual checks, including over a manual `--model` argument. Without a configured model, automatic checks use the hook's session model when available, then the Codex CLI default. Manual checks accept `--model`; without a configured or explicit model, they use the CLI default.
+Add `model = "your-model-id"` to select a reviewer model. This setting takes precedence for automatic and manual Codex checks, including over a manual `--model` argument; `omp` reviews ignore it and follow the active session model. Without a configured model, automatic Codex checks use the hook's session model when available, then the Codex CLI default. Manual checks accept `--model`; without a configured or explicit model, they use the CLI default.
 
 Set `enabled = false` to disable the hooks globally. Add `max_checks_per_session = 30` only if you also want a lifetime limit; remove that setting from an older configuration to use the rolling limit alone.
 

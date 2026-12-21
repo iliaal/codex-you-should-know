@@ -21,6 +21,18 @@
 
 ### Changed
 
+- Under `omp`, run reviews in-process via `ctx.runEphemeralTurn` on the active
+  session model (billed to the session provider, reading `ctx.models.current()`
+  on each attempt) over a streaming stdin/stdout line channel instead of
+  spawning the Codex CLI. Never fall back to the Codex CLI on the `omp` path,
+  and treat `config.toml`'s `model` setting as Codex-only. Side turns send the
+  active session context plus the review prompt bounded to
+  `maxContextBytes = 16 * max_context_chars`, pass `tools: false` (which
+  disables prompt-cache reuse of the main turn), pass `onUsage` to suppress
+  session-file `model_usage` entries, and record status `unavailable` without
+  showing a banner or notification when `ctx.runEphemeralTurn`, an active
+  model, or `tools: false` is unavailable (inspect with `/ysk status`). Codex
+  hooks, `backend.py`, and manual CLI checks are unchanged.
 - Finding and confirmation validation stream framed transcript blocks, stopping
   once all quotes and required sources match. With citations halfway through
   a 57,433-character tool-heavy transcript, confirmation validation fell from
