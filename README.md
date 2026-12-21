@@ -71,6 +71,64 @@ When a reviewer reports a rate limit, the plugin stops that request and pauses a
 
 A failed transcript read gets one retry after 100 ms when the check deadline permits. If it still fails, automatic checks record `transcript_unavailable`. Reads before a reviewer request spend no model-call budget; a request already made before a later read failure remains counted. A pending candidate stays pending if confirmation could not start; a failed read after confirmation starts prevents publication and withdraws it. Manual checks still return an error and a nonzero exit status. This retry mitigates transient unavailability; the cause of the observed historical line-1 failures remains unknown. Codex v0.164.0 [appends rollout records](https://github.com/openai/codex/blob/rust-v0.164.0/codex-rs/rollout/src/recorder.rs#L2077-L2080), and its [hook transcript path points to the current rollout](https://github.com/openai/codex/blob/rust-v0.164.0/codex-rs/core/src/session/mod.rs#L5445-L5463).
 
+## Install for omp
+
+You can also run You Should Know in [oh-my-pi (`omp`)](https://github.com/can1357/oh-my-pi) as a marketplace extension. It reuses the same Python review engine, confirmation pass, topic memory, cadence, budget, and `config.toml` settings, with an above-editor alert band instead of text-reply prompts.
+
+You need Python 3.11 or newer (`python3`, or set `YSK_PYTHON` to choose a specific interpreter) and an authenticated Codex CLI for the reviewer subprocess.
+
+Add the marketplace from the command line, then install the plugin inside `omp` (or with the CLI):
+
+```sh
+omp plugin marketplace add iliaal/codex-you-should-know
+```
+
+Then inside `omp`:
+
+```text
+/marketplace install you-should-know@you-should-know
+```
+
+Or install from the command line with `omp plugin install you-should-know@you-should-know`. Restart `omp` after installation so the extension module loads.
+
+### Use in omp
+
+When a confirmed note is ready in the interactive TUI, a two-row band appears above the prompt editor:
+
+```text
+Heads up · Writing settings.json dropped your theme and font settings.
+1: Learn more   2: Knew this already   0: Dismiss
+```
+
+When the editor is empty, press a bare digit immediately (no Enter needed):
+
+| Key | Result |
+| --- | --- |
+| `1` | Open the detail overlay with the explanation and supporting transcript quotes. |
+| `2` | Mark the topic as already known and suppress it across sessions sharing the data directory. |
+| `0` | Dismiss the note and suppress its topic. |
+
+When the editor already has text, digits type normally. Inside the detail overlay, press `1` for **Understood** (known), `2` for **Chat in main session** (copies the note context into the editor with `setEditorText` when empty or `pasteToEditor` when a draft exists, without sending it), `0` to **Dismiss**, or `Esc` to return to the band with the note still pending.
+
+Submitting an ordinary prompt while a note is visible dismisses the band for that session without adding the topic to known or dismissed memory, and doubles the background tool-count and interval thresholds for each consecutive ignored note up to 8x (`2^min(k, 3)`, preserving `min_interval_seconds = 0`). Terminal turn-end checks keep their cooldown exemption. Taking any `1`, `2`, or `0` action resets the backoff counter to 0. Slash commands pass through without counting as ignores.
+
+Use `/ysk` in the TUI for status, notes, and muting:
+
+- `/ysk status [--cwd PATH] [--limit N] [--skipped]`
+- `/ysk notes [--all] [--cwd PATH]`
+- `/ysk off` / `/ysk on` (this session)
+- `/ysk off project` / `/ysk on project` (this working directory)
+
+Typing `ysk off`, `ysk on`, `ysk off project`, or `ysk on project` as a prompt also mutes or unmutes locally. Asking "You Should Know status" through the bundled skill continues to work.
+
+### omp configuration and boundaries
+
+- The extension reads the same `config.toml` under `${CODEX_HOME:-~/.codex}/you-should-know` (or `YSK_DATA_DIR`). No separate configuration keys are added.
+- The reviewer always runs through the Codex CLI using `config.toml`'s `model` when set, or the Codex CLI default otherwise. The active `omp` session model is never forwarded to the reviewer.
+- Automatic checks and the band run only in the main interactive TUI (`mode === "tui"` with a composer). They stay inactive in `rpc`, `print`, and `json` modes and in subagent sessions, and pause while viewing a focused subagent.
+- Codex `ysk N` text replies are not enabled in `omp`; use the band and detail keys instead.
+- Background checks read the active branch from `omp`'s JSONL session file up to the live leaf after the newest `/clear` reset boundary. If a turn finishes before the session file flushes that leaf, the engine records a transient transcript error and the next eligible trigger retries.
+
 ## Update
 
 See [CHANGELOG.md](CHANGELOG.md) for version history and upgrade notes.

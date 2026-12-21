@@ -1,6 +1,11 @@
 # Changelog
 
 ## [Unreleased]
+### Added
+
+- Added an `oh-my-pi` (`omp`) extension (`omp/you-should-know.ts`), marketplace catalog (`.omp-plugin/marketplace.json`), and `package.json` manifest so you can run You Should Know in `omp` TUI sessions with an above-editor alert band, single-key actions (`1`/`2`/`0`), detail overlay, `/ysk` command, and ignore backoff while sharing topic memory and `config.toml` with Codex.
+- Added an `omp` JSONL session reader (branch-aware with `/clear` reset boundaries and checkpoint validation) and `omp` CLI subcommand (`omp event`, `omp active`, `omp act`) without changing existing Codex hooks, bundle contents, or state schema.
+
 ### Fixed
 
 - Marking a queued note known or dismissed also removes its pending alert.
