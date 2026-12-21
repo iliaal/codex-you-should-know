@@ -783,4 +783,69 @@ describe("omp You Should Know extension", () => {
 		await h.flush();
 		expect(h.calls.length).toBe(before);
 	});
+
+	test("muted session_clear, session_branch, and session_tree persist pre-clear notes via --include-muted and show later notes after unmute", async () => {
+		for (const eventName of ["session_clear", "session_branch", "session_tree"] as const) {
+			let muted = false;
+			let notes = [{ id: "pre-1", topic: "t-pre", summary: "Pre-clear note.", expanded: false }];
+			const h = createHarness(req => {
+				if (req.args.includes("event")) {
+					const payload = JSON.parse(req.stdin!);
+					if (payload.hook_event_name === "UserPromptSubmit") {
+						const normalized = String(payload.prompt).trim().toLowerCase();
+						if (normalized === "ysk off") muted = true;
+						if (normalized === "ysk on") muted = false;
+						return okJson({ continue: false, systemMessage: muted ? "Muted" : "Unmuted" });
+					}
+					return okJson({ status: "clear" });
+				}
+				const includeMuted = req.args.includes("--include-muted");
+				if (muted && !includeMuted) return okJson({ notes: [], notices: [] });
+				const skipIdx = req.args.indexOf("--skip");
+				const skipped: string[] = [];
+				if (skipIdx >= 0) {
+					for (let i = skipIdx + 1; i < req.args.length && !req.args[i]!.startsWith("--"); i += 1) {
+						skipped.push(req.args[i]!);
+					}
+				}
+				return okJson({ notes: notes.filter(n => !skipped.includes(n.id)), notices: [] });
+			});
+
+			await h.emit("session_start");
+			expect(h.renderBand(80)?.[0]).toBe("Heads up · Pre-clear note.");
+
+			expect(await h.emit("input", { text: "ysk off", source: "interactive" })).toEqual({ handled: true });
+			expect(muted).toBe(true);
+			expect(h.widgets.has(WIDGET_KEY)).toBe(false);
+
+			const beforeReset = h.calls.length;
+			await h.emit(eventName);
+			const resetActiveCalls = h.calls.slice(beforeReset).filter(c => c.args.includes("active"));
+			expect(resetActiveCalls.map(c => c.args.includes("--include-muted"))).toEqual([true, false]);
+			expect(h.appendedEntries.at(-1)?.data.skip).toContain("pre-1");
+			expect(h.widgets.has(WIDGET_KEY)).toBe(false);
+
+			const beforeUnmute = h.calls.length;
+			expect(await h.emit("input", { text: "ysk on", source: "interactive" })).toEqual({ handled: true });
+			expect(muted).toBe(false);
+			expect(h.widgets.has(WIDGET_KEY)).toBe(false);
+			const unmuteActiveCalls = h.calls.slice(beforeUnmute).filter(c => c.args.includes("active"));
+			expect(unmuteActiveCalls).toHaveLength(1);
+			expect(unmuteActiveCalls[0]!.args).not.toContain("--include-muted");
+			expect(unmuteActiveCalls[0]!.args).toContain("--skip");
+
+			await h.emit("agent_end", { willContinue: false });
+			await h.flush();
+			expect(h.widgets.has(WIDGET_KEY)).toBe(false);
+
+			notes = [...notes, { id: "post-1", topic: "t-post", summary: "Post-clear note.", expanded: false }];
+			const beforePost = h.calls.length;
+			await h.emit("agent_end", { willContinue: false });
+			await h.flush();
+			expect(h.renderBand(80)?.[0]).toBe("Heads up · Post-clear note.");
+			expect(
+				h.calls.slice(beforePost).filter(c => c.args.includes("active")).every(c => !c.args.includes("--include-muted")),
+			).toBe(true);
+		}
+	});
 });

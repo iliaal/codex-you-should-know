@@ -983,12 +983,17 @@ class State:
             self.connection.execute("DELETE FROM reminders WHERE note_id = ?", (identifier,))
 
     def active_notes(
-        self, session_id: str, cwd: str = "", skip: Collection[str] = ()
+        self,
+        session_id: str,
+        cwd: str = "",
+        skip: Collection[str] = (),
+        *,
+        include_muted: bool = False,
     ) -> dict[str, Any]:
-        if self.muted(session_id, cwd):
+        if not include_muted and self.muted(session_id, cwd):
             return {"notes": [], "notices": []}
         skip_set = set(skip)
-        with self._transaction():
+        with contextlib.nullcontext() if include_muted else self._transaction():
             rows = self.connection.execute(
                 "SELECT notes.id, notes.topic, notes.summary, "
                 "coalesce(reminders.expanded, 0) AS expanded "
@@ -1007,6 +1012,8 @@ class State:
                 for row in rows
                 if row["id"] not in skip_set
             ]
+            if include_muted:
+                return {"notes": notes, "notices": []}
             returned_ids = {note["id"] for note in notes}
             notices: list[str] = []
             remove_ids: list[int] = []

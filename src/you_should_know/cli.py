@@ -899,6 +899,11 @@ def _omp_parser() -> _OmpArgumentParser:
         metavar="ID",
         help="Note IDs to exclude from display",
     )
+    active.add_argument(
+        "--include-muted",
+        action="store_true",
+        help="Include notes from muted sessions without draining notices",
+    )
     act = actions.add_parser("act", help="Act on a single new note")
     act.add_argument("--id", required=True, help="Exact note ID")
     act.add_argument(
@@ -1034,7 +1039,9 @@ def _run_omp(args: argparse.Namespace) -> int:
                 print(json.dumps({"notes": [], "notices": []}, ensure_ascii=False))
                 return 0
             state = State(directory)
-            output = state.active_notes(args.session, cwd=args.cwd, skip=args.skip)
+            output = state.active_notes(
+                args.session, cwd=args.cwd, skip=args.skip, include_muted=args.include_muted
+            )
             print(json.dumps(output, ensure_ascii=False))
             return 0
         if not args.id:

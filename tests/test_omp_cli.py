@@ -802,3 +802,75 @@ def test_omp_packaging_and_skill_root_resolution(tmp_path: Path) -> None:
     assert not any(
         (bundle / name).exists() for name in ("omp", "package.json", ".omp-plugin", "plugin.json")
     )
+
+
+def test_omp_active_include_muted_lists_notes_without_draining_notices(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    data_dir = tmp_path / "data"
+    state = State(data_dir)
+    try:
+        id1 = state.save(
+            "inc-m", Finding("topic one", "First.", "Expl 1.", ["q1"]), 1000.0, notify=True
+        )
+        id2 = state.save(
+            "inc-m", Finding("topic two", "Second.", "Expl 2.", ["q2"]), 2000.0, notify=True
+        )
+        state.queue_error("inc-m", "You Should Know: queued notice")
+    finally:
+        state.close()
+    assert id1 and id2
+
+    cwd = str(tmp_path)
+    mute_base = {"session_id": "inc-m", "hook_event_name": "UserPromptSubmit", "cwd": cwd}
+
+    code, _, _ = omp_event(monkeypatch, capsys, data_dir, {**mute_base, "prompt": "ysk off"})
+    assert code == 0
+
+    code, out, _ = omp_active(monkeypatch, capsys, data_dir, "inc-m", "--cwd", cwd)
+    assert code == 0 and json.loads(out) == {"notes": [], "notices": []}
+
+    code, out, _ = omp_active(
+        monkeypatch, capsys, data_dir, "inc-m", "--cwd", cwd, "--include-muted"
+    )
+    assert code == 0
+    parsed = json.loads(out)
+    assert [n["id"] for n in parsed["notes"]] == [id1, id2] and parsed["notices"] == []
+
+    code, out, _ = omp_active(
+        monkeypatch, capsys, data_dir, "inc-m", "--cwd", cwd, "--skip", id1, "--include-muted"
+    )
+    assert code == 0
+    parsed = json.loads(out)
+    assert [n["id"] for n in parsed["notes"]] == [id2] and parsed["notices"] == []
+
+    omp_event(monkeypatch, capsys, data_dir, {**mute_base, "prompt": "ysk on"})
+    omp_event(monkeypatch, capsys, data_dir, {**mute_base, "prompt": "ysk off project"})
+
+    code, out, _ = omp_active(monkeypatch, capsys, data_dir, "inc-m", "--cwd", cwd)
+    assert code == 0 and json.loads(out) == {"notes": [], "notices": []}
+
+    code, out, _ = omp_active(
+        monkeypatch, capsys, data_dir, "inc-m", "--cwd", cwd, "--include-muted"
+    )
+    assert code == 0
+    parsed = json.loads(out)
+    assert [n["id"] for n in parsed["notes"]] == [id1, id2] and parsed["notices"] == []
+
+    omp_event(monkeypatch, capsys, data_dir, {**mute_base, "prompt": "ysk on project"})
+
+    code, out, _ = omp_active(
+        monkeypatch, capsys, data_dir, "inc-m", "--cwd", cwd, "--include-muted"
+    )
+    assert code == 0
+    parsed = json.loads(out)
+    assert [n["id"] for n in parsed["notes"]] == [id1, id2] and parsed["notices"] == []
+
+    code, out, _ = omp_active(monkeypatch, capsys, data_dir, "inc-m", "--cwd", cwd)
+    assert code == 0
+    parsed = json.loads(out)
+    assert [n["id"] for n in parsed["notes"]] == [id1, id2]
+    assert parsed["notices"] == ["You Should Know: queued notice"]
+
+    code, out, _ = omp_active(monkeypatch, capsys, data_dir, "inc-m", "--cwd", cwd)
+    assert code == 0 and json.loads(out)["notices"] == []

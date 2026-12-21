@@ -412,11 +412,13 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 		const fetchActive = async (
 			ctx: ExtensionContext,
 			includeSkip: boolean,
+			includeMuted = false,
 		): Promise<{ notes: ActiveNote[]; notices: string[] } | null> => {
 			const sessionId = ctx.sessionManager?.getSessionId?.();
 			if (!sessionId) return null;
 			const args = ["omp", "active", "--session", sessionId];
 			if (ctx.cwd) args.push("--cwd", ctx.cwd);
+			if (includeMuted) args.push("--include-muted");
 			if (includeSkip && skip.size > 0) args.push("--skip", ...skip);
 			const result = await runEngine(ctx, args, INTERACTIVE_TIMEOUT_MS);
 			if (result.killed && !result.timedOut) return null;
@@ -692,7 +694,7 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 			skip = restored.skip;
 			if (rebind || !removeKeyHandler) bindKeyHandler(ctx);
 			if (invalidateExisting) {
-				const existing = await fetchActive(ctx, false);
+				const existing = await fetchActive(ctx, false, true);
 				if (gen !== generation) return;
 				if (existing) {
 					for (const notice of existing.notices) ctx.ui.notify(notice, "warning");

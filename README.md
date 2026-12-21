@@ -128,6 +128,7 @@ Typing `ysk off`, `ysk on`, `ysk off project`, or `ysk on project` as a prompt a
 - Automatic checks and the band run only in the main interactive TUI (`mode === "tui"` with a composer). They stay inactive in `rpc`, `print`, and `json` modes and in subagent sessions, and pause while viewing a focused subagent.
 - Codex `ysk N` text replies are not enabled in `omp`; use the band and detail keys instead.
 - Background checks read the active branch from `omp`'s JSONL session file up to the live leaf after the newest `/clear` reset boundary. If a turn finishes before the session file flushes that leaf, the engine records a transient transcript error and the next eligible trigger retries.
+- The extension invokes `python3 scripts/you_should_know.py omp` (`event`, `active`, `act`). `omp active --session S [--cwd P] [--skip ID ...] [--include-muted]` lists open notes and drains queued plain notices unless the session or project is muted; passing `--include-muted` lists open notes even when muted without draining plain notices, which the extension uses during `/clear`, branch, and tree invalidation so pre-clear notes stay skipped after unmuting.
 
 ## Update
 
