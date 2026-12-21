@@ -8,6 +8,9 @@
 
 ### Fixed
 
+- `ysk on` and `ysk on project` report when the other mute still blocks
+  reviews in this session, instead of claiming reviews are enabled.
+
 - Marking a queued note known or dismissed also removes its pending alert.
   The next notification hook remains read-only if there is nothing else to show.
 
