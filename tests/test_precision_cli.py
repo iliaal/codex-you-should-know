@@ -608,6 +608,59 @@ def test_mute_and_unmute_control_real_hook_path(
     assert calls == [True]
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "remaining", "omit_cwd"),
+    [
+        ("ysk on", "ysk on project", "project mute", False),
+        ("ysk on", "ysk on project", "project mute", True),
+        ("ysk on project", "ysk on", "session mute", False),
+    ],
+)
+def test_unmute_reports_the_other_scope_until_reviews_resume(
+    transcript, monkeypatch, capsys, tmp_path, first, second, remaining, omit_cwd
+):
+    event = {
+        "session_id": "s",
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": str(tmp_path),
+        "turn_id": "next",
+    }
+    for command in ("ysk off", "ysk off project"):
+        hook(monkeypatch, capsys, {**event, "prompt": command})
+
+    reply = {**event, "prompt": first}
+    if omit_cwd:
+        del reply["cwd"]
+    stop = {**event, "hook_event_name": "Stop", "transcript_path": str(transcript)}
+    hint = " from a session that reports the project working directory" if omit_cwd else ""
+    expected = {
+        "continue": False,
+        "systemMessage": (
+            f"You Should Know is still muted by the {remaining} in this session. "
+            f"Use `{second}`{hint} to remove it."
+        ),
+    }
+    assert hook(monkeypatch, capsys, reply) == expected
+    # No selected-scope mute remains; repeating the command must not claim it removed one.
+    assert hook(monkeypatch, capsys, reply) == expected
+    if omit_cwd:
+        missing_cwd = hook(monkeypatch, capsys, {**reply, "prompt": second})
+        assert missing_cwd["systemMessage"] == "You Should Know: project control needs cwd."
+    assert hook(monkeypatch, capsys, stop) == {}  # Unstubbed review would fail here.
+
+    result = hook(monkeypatch, capsys, {**event, "prompt": second})
+    assert "enabled" in result["systemMessage"]
+    calls = []
+
+    def reviewer(*args, **kwargs):
+        calls.append(True)
+        return clear_response()
+
+    monkeypatch.setattr(backend, "review", reviewer)
+    assert hook(monkeypatch, capsys, stop) == {}
+    assert calls == [True]
+
+
 def test_stop_without_reply_hint_does_not_scan_transcript(state, transcript, monkeypatch, capsys):
     (state.directory / "config.toml").write_text("final_check = false\n")
     scans = []
