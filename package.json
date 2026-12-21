@@ -1,0 +1,11 @@
+{
+  "name": "codex-you-should-know",
+  "version": "0.3.10",
+  "description": "Independent advisory checks for Codex and omp conversations.",
+  "license": "MIT",
+  "omp": {
+    "extensions": [
+      "./omp/you-should-know.ts"
+    ]
+  }
+}
