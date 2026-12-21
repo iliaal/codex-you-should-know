@@ -318,6 +318,10 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 	}
 }
 
+function isCleanReviewResult(result: ChildResult, parsed: Record<string, unknown> | null): boolean {
+	return !result.timedOut && !result.killed && result.exitCode === 0 && parsed !== null && parsed.status !== "error";
+}
+
 function getLeafId(ctx: ExtensionContext): string | undefined {
 	const branch = ctx.sessionManager?.getBranch?.();
 	if (!Array.isArray(branch) || branch.length === 0) return undefined;
@@ -939,16 +943,19 @@ export function createYouShouldKnowExtension(options: ExtensionOptions = {}) {
 						`${JSON.stringify(payload)}\n`,
 						work.sessionId,
 					);
+					const parsed = !result.timedOut && result.exitCode === 0 ? parseJsonObject(result.stdout) : null;
+					if (gen === generation && !isCleanReviewResult(result, parsed)) conversationEpoch += 1;
 					if (gen !== generation || (result.killed && !result.timedOut)) break;
 					// Exit 65/69/143 are recorded by the engine (transcript error, unavailable, or abort).
 					if (result.exitCode === 65 || result.exitCode === 69 || result.exitCode === 143) continue;
-					if (result.timedOut || result.exitCode !== 0 || !parseJsonObject(result.stdout)) {
+					if (!parsed) {
 						ctx.ui.notify("You Should Know: background review failed.", "warning");
 						continue;
 					}
 					await refreshBand(ctx, gen);
 				}
 			} catch {
+				if (gen === generation) conversationEpoch += 1;
 				if (gen === generation && isActiveContext(ctx)) {
 					ctx.ui.notify("You Should Know: background review encountered an error.", "warning");
 				}

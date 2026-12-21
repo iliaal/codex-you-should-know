@@ -1325,4 +1325,119 @@ describe("omp in-process side-turn reviewer", () => {
 		await waitUntil(() => timeoutDriver.receivedReplies.length === 1);
 		expect(timeoutDriver.receivedReplies[0]).toMatchObject({ ok: false, category: "timeout" });
 	});
+
+	test("rotates conversationKey after engine-rejected replies and non-clean exits, but preserves it after clean success", async () => {
+		const runTwoReviews = async (firstResult: ChildResult, firstReplyText: string): Promise<[string, string]> => {
+			let run = 0;
+			const keys: string[] = [];
+			const runner: ChildRunner = request => {
+				if (!request.args.includes("event") || !request.onLine) {
+					return { promise: Promise.resolve(okJson({ notes: [], notices: [] })), kill() {} };
+				}
+				const cur = ++run;
+				let resolveOuter!: (res: ChildResult) => void;
+				const promise = new Promise<ChildResult>(resolve => { resolveOuter = resolve; });
+				queueMicrotask(() => {
+					request.onLine!(JSON.stringify(reviewReq(1)), () => {
+						resolveOuter(cur === 1 ? firstResult : okJson({ status: "clear" }));
+					});
+				});
+				return { promise, kill() { resolveOuter({ exitCode: 143, stdout: "", stderr: "", timedOut: false, killed: true }); } };
+			};
+			const h = createHarness(() => okJson({}), {
+				customRunner: runner,
+				models: { current: () => ({ provider: "anthropic", id: "claude-opus-4-6" }) },
+				runEphemeralTurn: async opts => {
+					keys.push(opts.conversationKey);
+					return {
+						replyText: keys.length === 1 ? firstReplyText : '{"finding":null,"no_finding":{"category":"no_concern","reason":"ok"}}',
+						assistantMessage: { stopReason: "stop" },
+					};
+				},
+			});
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => keys.length === 1);
+			await h.flush();
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => keys.length === 2);
+			return [keys[0]!, keys[1]!];
+		};
+
+		// 27a: host completes with stopReason "stop", engine rejects reply with exit 0 + status "error".
+		const badReplies = [
+			"",
+			"   \n\t ",
+			"Here is my prose review without JSON.",
+			'{"finding":',
+			"[1, 2, 3]",
+			"42",
+			'{"a":1,"a":2}',
+			'{"finding":NaN}',
+			"x".repeat(65_537),
+			'{"wrong":true}',
+		];
+		for (const replyText of badReplies) {
+			const [k1, k2] = await runTwoReviews(okJson({ status: "error", reason: "rejected" }), replyText);
+			expect(k2).not.toBe(k1);
+		}
+
+		// 27a live-engine spot check: real Python engine rejects empty stopReason:stop reply and rotates key.
+		const root = path.resolve(import.meta.dir, "..");
+		const tmpDir = fs.mkdtempSync(path.join("/tmp", "ysk-omp-rot-"));
+		const sessionFile = path.join(tmpDir, "session.jsonl");
+		writeOmpTranscriptFixture(sessionFile);
+		const prevDataDir = process.env.YSK_DATA_DIR;
+		process.env.YSK_DATA_DIR = path.join(tmpDir, "data");
+		try {
+			const liveKeys: string[] = [];
+			const h = createHarness(() => okJson({}), {
+				customRunner: defaultChildRunner,
+				scriptPath: path.join(root, "scripts", "you_should_know.py"),
+				sessionId: "sess-rot",
+				sessionFile,
+				cwd: tmpDir,
+				branch: [{ id: "e1" }, { id: "e4" }],
+				setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
+				clearTimer: handle => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
+				models: { current: () => ({ provider: "anthropic", id: "claude-opus-4-6" }) },
+				runEphemeralTurn: async opts => {
+					liveKeys.push(opts.conversationKey);
+					return {
+						replyText: liveKeys.length === 1 ? "" : '{"finding":null,"no_finding":{"category":"no_concern","reason":"ok"}}',
+						assistantMessage: { stopReason: "stop" },
+					};
+				},
+			});
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => liveKeys.length === 1);
+			await h.flush();
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => liveKeys.length === 2);
+			expect(liveKeys[1]).not.toBe(liveKeys[0]);
+		} finally {
+			if (prevDataDir === undefined) delete process.env.YSK_DATA_DIR;
+			else process.env.YSK_DATA_DIR = prevDataDir;
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+
+		// 27b: clean success ("clear" or "finding") keeps the same conversationKey.
+		for (const status of ["clear", "finding"] as const) {
+			const [k1, k2] = await runTwoReviews(okJson({ status }), '{"finding":null,"no_finding":{"category":"no_concern","reason":"ok"}}');
+			expect(k2).toBe(k1);
+		}
+
+		// 27c: exit 65, 69, 143, non-zero, timedOut, or non-JSON stdout rotates conversationKey.
+		const badChildResults: ChildResult[] = [
+			{ exitCode: 65, stdout: JSON.stringify({ status: "transcript_unavailable" }), stderr: "", timedOut: false, killed: false },
+			{ exitCode: 69, stdout: JSON.stringify({ status: "unavailable" }), stderr: "", timedOut: false, killed: false },
+			{ exitCode: 143, stdout: JSON.stringify({ status: "error" }), stderr: "", timedOut: false, killed: false },
+			{ exitCode: 1, stdout: "", stderr: "boom", timedOut: false, killed: false },
+			{ exitCode: null, stdout: "", stderr: "", timedOut: true, killed: false },
+			{ exitCode: 0, stdout: "not valid json", stderr: "", timedOut: false, killed: false },
+		];
+		for (const badResult of badChildResults) {
+			const [k1, k2] = await runTwoReviews(badResult, '{"ok":true}');
+			expect(k2).not.toBe(k1);
+		}
+	});
 });
