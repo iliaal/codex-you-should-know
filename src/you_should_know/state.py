@@ -1182,16 +1182,27 @@ class State:
             hooks.setdefault(row["session_id"], {})[row["event"]] = row["seen_at"]
         warnings = []
         for session_id, events in hooks.items():
-            missing = {
-                "Stop",
-                "PostToolUse",
-                "PostToolUse:notify",
-                "UserPromptSubmit",
-            } - events.keys()
+            codex_events = {key for key in events if not key.startswith("omp:")}
+            omp_events = events.keys() - codex_events
+            # Old omp releases recorded bare event names, indistinguishable from
+            # Codex except for Codex's display hook. Do not infer missing Codex
+            # hooks for an identified omp session from those legacy sightings.
+            missing = set()
+            if not omp_events or "PostToolUse:notify" in codex_events:
+                missing |= {
+                    "Stop",
+                    "PostToolUse",
+                    "PostToolUse:notify",
+                    "UserPromptSubmit",
+                } - codex_events
+            if omp_events:
+                missing |= {"omp:Stop", "omp:PostToolUse"} - omp_events
             for event in sorted(missing):
                 detail = (
                     "empty notification polls leave no record"
                     if event == "PostToolUse:notify"
+                    else f"the {event} event has not run yet"
+                    if event.startswith("omp:")
                     else f"the {event} hook may be untrusted or has not run yet"
                 )
                 warnings.append(

@@ -1074,7 +1074,7 @@ def _run_omp(args: argparse.Namespace) -> int:
             config = load_config(directory)
             if event["hook_event_name"] == "UserPromptSubmit":
                 state = State(directory)
-                state.hook_seen(event["session_id"], "UserPromptSubmit", event["cwd"])
+                state.hook_seen(event["session_id"], "omp:UserPromptSubmit", event["cwd"])
                 output = reply(state, event["session_id"], event["prompt"], cwd=event["cwd"])
                 print(json.dumps(output, ensure_ascii=False))
                 return 0
@@ -1082,7 +1082,7 @@ def _run_omp(args: argparse.Namespace) -> int:
                 print(json.dumps({"status": "skipped", "reason": "disabled"}, ensure_ascii=False))
                 return 0
             state = State(directory)
-            state.hook_seen(event["session_id"], event["hook_event_name"], event["cwd"])
+            state.hook_seen(event["session_id"], f"omp:{event['hook_event_name']}", event["cwd"])
             if state.muted(event["session_id"], event["cwd"]):
                 print(
                     json.dumps(
