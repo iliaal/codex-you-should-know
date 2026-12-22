@@ -28,6 +28,34 @@ def reject_symlinks(path: Path) -> None:
             raise ValueError(f"Refusing symlink path: {part}")
 
 
+def publish_package(staged: Path, destination: Path) -> None:
+    if not destination.exists():
+        os.replace(staged, destination)
+        return
+
+    # Keep the previous build outside the staging directory, which is
+    # automatically cleaned even if both publication and rollback fail.
+    backup_directory = Path(tempfile.mkdtemp(prefix=".ysk-previous-", dir=destination.parent))
+    previous = backup_directory / "package"
+    try:
+        os.replace(destination, previous)
+        try:
+            os.replace(staged, destination)
+        except BaseException:
+            try:
+                os.replace(previous, destination)
+            except OSError as error:
+                raise OSError(
+                    f"Could not restore output; previous package preserved at {previous}"
+                ) from error
+            raise
+        else:
+            shutil.rmtree(previous)
+    finally:
+        if not previous.exists():
+            backup_directory.rmdir()
+
+
 def build_package(source: Path, destination: Path) -> Path:
     source = source.absolute()
     destination = destination.absolute()
@@ -65,9 +93,7 @@ def build_package(source: Path, destination: Path) -> Path:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
         (staged / MARKER).write_text(marker, encoding="utf-8")
-        if destination.exists():
-            shutil.rmtree(destination)
-        os.replace(staged, destination)
+        publish_package(staged, destination)
     return destination
 
 

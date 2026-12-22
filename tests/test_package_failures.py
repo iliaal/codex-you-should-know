@@ -182,3 +182,74 @@ def test_staged_marker_failure_preserves_output_and_cleans_staging(packages, mon
     assert snapshot(source) == original_source
     assert output.exists() is existing
     assert not list(output.parent.glob(".ysk-build-*"))
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["first-build", "rebuild"])
+def test_failed_publish_preserves_previous_package(packages, monkeypatch, existing):
+    source, previous, before = packages
+    output = previous if existing else source.parent / "new output"
+    original_source = snapshot(source)
+    real_replace = builder.os.replace
+
+    def fail_publish(staged, destination):
+        if Path(staged).parent.name.startswith(".ysk-build-") and destination == output:
+            raise OSError("synthetic publish failure")
+        return real_replace(staged, destination)
+
+    monkeypatch.setattr(builder.os, "replace", fail_publish)
+    with pytest.raises(OSError, match="synthetic publish failure"):
+        builder.build_package(source, output)
+
+    assert snapshot(previous) == before
+    assert snapshot(source) == original_source
+    assert output.exists() is existing
+    assert not list(output.parent.glob(".ysk-build-*"))
+    assert not list(output.parent.glob(".ysk-previous-*"))
+
+
+def test_failed_backup_move_preserves_previous_package(packages, monkeypatch):
+    source, output, before = packages
+    real_replace = builder.os.replace
+
+    def fail_backup(old, destination):
+        if old == output:
+            raise OSError("synthetic backup failure")
+        return real_replace(old, destination)
+
+    monkeypatch.setattr(builder.os, "replace", fail_backup)
+    with pytest.raises(OSError, match="synthetic backup failure"):
+        builder.build_package(source, output)
+
+    assert snapshot(output) == before
+    assert not list(output.parent.glob(".ysk-build-*"))
+    assert not list(output.parent.glob(".ysk-previous-*"))
+
+
+def test_failed_restore_leaves_recoverable_previous_package(packages, monkeypatch):
+    source, output, before = packages
+    real_replace = builder.os.replace
+
+    def fail_replace(old, destination):
+        if destination == output:
+            raise OSError("synthetic replace failure")
+        return real_replace(old, destination)
+
+    monkeypatch.setattr(builder.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="previous package preserved at") as failure:
+        builder.build_package(source, output)
+
+    backups = list(output.parent.glob(".ysk-previous-*/package"))
+    assert len(backups) == 1
+    assert str(backups[0]) in str(failure.value)
+    assert snapshot(backups[0]) == before
+    assert not output.exists()
+    assert not list(output.parent.glob(".ysk-build-*"))
+
+
+def test_successful_publish_cleans_previous_package(packages):
+    source, output, _ = packages
+    assert builder.build_package(source, output) == output
+    assert not (output / "previous-output").exists()
+    assert (output / "README.md").read_bytes() == (source / "README.md").read_bytes()
+    assert not list(output.parent.glob(".ysk-build-*"))
+    assert not list(output.parent.glob(".ysk-previous-*"))
