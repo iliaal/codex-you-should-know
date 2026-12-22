@@ -404,6 +404,37 @@ def test_hook_sightings_warn_only_about_events_not_observed(tmp_path, monkeypatc
     state.close()
 
 
+def test_omp_sightings_distinguish_legacy_and_codex_hooks(tmp_path):
+    state = State(tmp_path)
+    try:
+        state.hook_seen("legacy", "Stop", "/project")
+        state.hook_seen("codex", "Stop", "/project")
+        assert len(state.diagnostics()["warnings"]) == 6
+
+        # The old bare Stop could have been omp; keep its timestamp without
+        # diagnosing missing Codex hooks after a new omp event arrives.
+        state.hook_seen("legacy", "omp:PostToolUse")
+        state.hook_seen("legacy", "omp:Stop")
+        report = state.diagnostics()
+        assert set(report["hooks"]["legacy"]) == {"Stop", "omp:PostToolUse", "omp:Stop"}
+        assert {row["session_id"] for row in report["warnings"]} == {"codex"}
+        assert len(report["warnings"]) == 3
+
+        # An actual Codex notification sighting is unambiguous even in a
+        # shared session ID; omp sightings cannot satisfy Codex warnings.
+        state.hook_seen("legacy", "PostToolUse:notify")
+        warnings = [
+            row["message"]
+            for row in state.diagnostics()["warnings"]
+            if row["session_id"] == "legacy"
+        ]
+        assert len(warnings) == 2
+        assert any("PostToolUse never seen" in message for message in warnings)
+        assert any("UserPromptSubmit never seen" in message for message in warnings)
+    finally:
+        state.close()
+
+
 def test_mutes_are_scoped_to_session_or_canonical_project(tmp_path):
     state = State(tmp_path)
     state.mute("one")

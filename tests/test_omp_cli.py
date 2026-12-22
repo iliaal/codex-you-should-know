@@ -243,6 +243,12 @@ def test_omp_event_finding_confirmation_active_and_act_lifecycle(
     )
     assert code == 0, err
     assert json.loads(out)["status"] == "pending"
+    code, report, err = run_cli(monkeypatch, capsys, ["--data-dir", str(data_dir), "status"])
+    assert code == 0, err
+    status = json.loads(report)
+    assert set(status["hooks"]["omp-s1"]) == {"omp:PostToolUse"}
+    assert len(status["warnings"]) == 1
+    assert "omp:Stop never seen" in status["warnings"][0]["message"]
 
     code, out, err = omp_event(
         monkeypatch,
@@ -253,6 +259,11 @@ def test_omp_event_finding_confirmation_active_and_act_lifecycle(
     )
     assert code == 0, err
     note_id = json.loads(out)["note"]["id"]
+    code, report, err = run_cli(monkeypatch, capsys, ["--data-dir", str(data_dir), "status"])
+    assert code == 0, err
+    status = json.loads(report)
+    assert set(status["hooks"]["omp-s1"]) == {"omp:PostToolUse", "omp:Stop"}
+    assert status["warnings"] == []
 
     state = State(data_dir)
     try:
@@ -710,6 +721,12 @@ def test_omp_mute_productions_and_active_honoring(tmp_path: Path, monkeypatch, c
         },
     )
     assert code == 0 and "muted for this session" in json.loads(out)["systemMessage"]
+    code, report, err = run_cli(monkeypatch, capsys, ["--data-dir", str(data_dir), "status"])
+    assert code == 0, err
+    status = json.loads(report)
+    assert set(status["hooks"]["mute-s"]) == {"omp:Stop", "omp:UserPromptSubmit"}
+    assert len(status["warnings"]) == 1
+    assert "omp:PostToolUse never seen" in status["warnings"][0]["message"]
     _, out, _ = omp_active(monkeypatch, capsys, data_dir, "mute-s", "--cwd", str(tmp_path))
     assert json.loads(out) == {"notes": [], "notices": []}
     _, out, _ = omp_event(monkeypatch, capsys, data_dir, stop_payload)

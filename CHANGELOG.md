@@ -8,6 +8,10 @@
 
 ### Fixed
 
+- `status` distinguishes new `omp` event sightings from Codex hooks, so
+  ordinary `omp` sessions no longer warn about a missing Codex display hook
+  or optional mute-prompt event. Existing unprefixed sightings remain visible.
+
 - `ysk on` and `ysk on project` report when the other mute still blocks
   reviews in this session, instead of claiming reviews are enabled.
 
