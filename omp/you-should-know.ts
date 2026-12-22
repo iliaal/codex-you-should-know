@@ -26,6 +26,9 @@ const MAX_MODEL_CHANGE_RETRIES = 2;
 const DEFAULT_MAX_CONTEXT_BYTES = 960_000;
 const USAGE_MESSAGE =
 	"Usage: /ysk status [--cwd PATH] [--limit N] [--skipped] | notes [--all] [--cwd PATH] | off [project] | on [project]";
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// omp cuts rows wider than the view and draws a tab as 3 cells, which Bun.stringWidth counts as 0.
+const TAB_SPACES = "   ";
 const DEFAULT_SCRIPT_PATH = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
 	"..",
@@ -125,12 +128,21 @@ export function sanitizeSingleLine(text: string): string {
 	return text.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
 }
 
+/** UTF-16 length of the longest run of whole graphemes from the start of `text` that fits in `cells`. */
+function fitLength(text: string, cells: number): number {
+	let used = 0;
+	for (const { segment, index } of GRAPHEMES.segment(text)) {
+		used += Bun.stringWidth(segment);
+		if (used > cells) return index;
+	}
+	return text.length;
+}
+
 export function clipWidth(text: string, width: number): string {
 	const limit = Math.floor(width);
 	if (limit <= 0) return "";
-	const chars = [...text];
-	if (chars.length <= limit) return text;
-	return limit === 1 ? "…" : chars.slice(0, limit - 1).join("") + "…";
+	if (fitLength(text, limit) === text.length) return text;
+	return text.slice(0, fitLength(text, limit - 1)) + "…";
 }
 
 function wrapText(text: string, width: number, prefix = ""): string[] {
@@ -138,14 +150,15 @@ function wrapText(text: string, width: number, prefix = ""): string[] {
 	const bodyWidth = Math.max(1, limit - prefix.length);
 	const out: string[] = [];
 	for (const rawLine of text.replace(/\r\n?/g, "\n").split("\n")) {
-		const clean = rawLine.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ");
+		const clean = rawLine.replace(/\t/g, TAB_SPACES).replace(/[\x00-\x1f\x7f]/g, " ");
 		if (!clean.length) {
 			out.push(clipWidth(prefix, limit));
 			continue;
 		}
 		let start = 0;
 		while (start < clean.length) {
-			let end = Math.min(clean.length, start + bodyWidth);
+			// When not even one grapheme fits, take the rest: clipWidth marks it with "…".
+			let end = start + (fitLength(clean.slice(start), bodyWidth) || clean.length - start);
 			if (end < clean.length) {
 				const split = clean.lastIndexOf(" ", end);
 				if (split > start) end = split;

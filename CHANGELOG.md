@@ -18,6 +18,10 @@
 - Marking a queued note known or dismissed also removes its pending alert.
   The next notification hook remains read-only if there is nothing else to show.
 
+- The `omp` band and detail view measure text in terminal cells, so wide
+  characters and tabs no longer cut off part of a note, and graphemes stay
+  whole.
+
 ### Performance
 
 - Skip reading and hashing all retained session IDs during Stop and status

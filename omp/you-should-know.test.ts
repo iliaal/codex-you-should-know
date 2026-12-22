@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import defaultExtension, {
 	BAND_OPTIONS_ROW,
+	clipWidth,
 	type ChildRequest,
 	type ChildResult,
 	type ChildRunner,
@@ -203,6 +204,45 @@ describe("omp You Should Know extension", () => {
 		expect(narrow[0]!.length).toBeLessThanOrEqual(25);
 		expect(narrow[0]!.endsWith("…")).toBe(true);
 		expect(narrow[1]!.length).toBeLessThanOrEqual(25);
+	});
+
+	test("clipWidth counts terminal cells and keeps graphemes whole", () => {
+		expect([5, 6, 7].map(width => clipWidth("日本語", width))).toEqual(["日本…", "日本語", "日本語"]);
+		expect([2, 3, 4].map(width => clipWidth("abc", width))).toEqual(["a…", "abc", "abc"]);
+		expect([1, 2, 3, 4].map(width => clipWidth("👩‍💻👩‍💻", width))).toEqual(["…", "…", "👩‍💻…", "👩‍💻👩‍💻"]);
+		expect([0, 1].map(width => clipWidth("日本語", width))).toEqual(["", "…"]);
+	});
+
+	test("detail rows fit the view in cells, so omp cuts none of a wide or tabbed note", async () => {
+		const summary = "移行処理でlocaleカラムが削除されました";
+		const explanation = "移行処理はusers.localeカラムを削除しましたが、要約では何も削除されていないと説明されていました。";
+		const evidence = ["\t\t\tif (config.theme && config.font) saveTheme(config);", "👩‍💻".repeat(30)];
+		const h = createHarness(req =>
+			req.args.includes("active")
+				? okJson({ notes: [{ id: "n1", topic: "t1", summary, expanded: false }], notices: [] })
+				: okJson({ id: "n1", summary, explanation, evidence }));
+		await h.emit("session_start");
+		const views = new Map<number, string[]>();
+		h.setOnCustomOverlay(overlay => {
+			for (const width of [1, 3, 4, 40, 41]) views.set(width, overlay.render(width));
+			overlay.handleInput("\x1b");
+		});
+		expect(h.pressKey({ id: "1" })).toBe(true);
+		await h.flush();
+		expect(views.size).toBe(5);
+		for (const [width, rows] of views) {
+			// omp draws a tab as 3 cells.
+			for (const row of rows) expect(Bun.stringWidth(row.replaceAll("\t", "   "))).toBeLessThanOrEqual(width);
+		}
+		for (const width of [40, 41]) {
+			const rows = views.get(width)!;
+			const shown = rows.map(row => row.replace(/^> /, "")).join("").replace(/\s/g, "");
+			for (const text of [summary, explanation, ...evidence]) expect(shown).toContain(text.replace(/\s/g, ""));
+			expect(rows).toContain(">          if (config.theme &&");
+			for (const row of rows.filter(r => r.includes("💻"))) expect(row).toMatch(/^> (👩‍💻)+$/u);
+		}
+		// Too narrow for a wide character after the "> " prefix: one marked row, not an endless loop.
+		expect(views.get(3)!.at(-3)).toBe("> …");
 	});
 
 	test("band key 2 marks known, removes widget, does not touch editor", async () => {
