@@ -25,6 +25,10 @@
   characters and tabs no longer cut off part of a note, and graphemes stay
   whole.
 
+- A verified development installation reports success even if removing the old
+  backup fails, with a warning that identifies the leftover directory. Failed
+  backup preparation retains its original error if cleanup also fails.
+
 ### Performance
 
 - Skip reading and hashing all retained session IDs during Stop and status

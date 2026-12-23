@@ -314,6 +314,13 @@ def package_contents(package: Path) -> dict:
     return result
 
 
+def cleanup_backup(backup: Path) -> None:
+    try:
+        shutil.rmtree(backup)
+    except OSError as error:
+        print(f"Warning: could not completely remove backup {backup}: {error}", file=sys.stderr)
+
+
 def backup_installation(root: Path, plugins: list[dict], marketplace: dict) -> Path:
     installed = installed_package(plugins[0]) if plugins else None
     scratch = root / ".scratch"
@@ -361,7 +368,7 @@ def backup_installation(root: Path, plugins: list[dict], marketplace: dict) -> P
             json.dumps({"marketplace": marketplace, "plugins": plugins}, indent=2) + "\n"
         )
     except BaseException:
-        shutil.rmtree(backup)
+        cleanup_backup(backup)
         raise
     return backup
 
@@ -522,7 +529,7 @@ def install(root: Path, bundle: Path) -> None:
             "Development installation failed; see restoration details above."
         ) from error
     if backup:
-        shutil.rmtree(backup)
+        cleanup_backup(backup)
     print(
         f"Installed {PLUGIN} {version}. Your YSK settings and notes were not changed.", flush=True
     )

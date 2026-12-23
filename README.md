@@ -437,6 +437,8 @@ Before installation, it installs the locked development dependencies and runs th
 
 Installation replaces the existing `you-should-know@you-should-know` plugin and marketplace registration with the local bundle. Other marketplaces, your notes, and your YSK configuration stay unchanged. The updater stops before removal if the installed plugin's enabled state is unavailable or invalid. If installation fails, it attempts to restore the saved installed package and its previous enabled state, even if the original marketplace now contains a different version. It checks the restored plugin identity and marketplace path as well as the version, enabled state, and package contents before reporting successful recovery. Recovery uses a retained local backup and prints its location; the restored marketplace points to that backup instead of GitHub. Keep that directory while it is registered.
 
+If a verified installation succeeds but backup cleanup fails, the updater prints a warning with the leftover path and still reports success. The leftover backup may be incomplete; it is not a recovery package.
+
 Reopen Codex afterward and review and trust the four hooks in `/hooks`. Keep the installed bundle under `dist/development/`, since the local marketplace points to it. Use the updater for subsequent development updates instead of the GitHub update commands above.
 
 To fetch, merge, validate, and build while Codex is open, use `--prepare-only`. Add `--no-fetch` to use your checkout without fetching or merging:
