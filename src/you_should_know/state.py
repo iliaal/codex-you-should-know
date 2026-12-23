@@ -590,11 +590,21 @@ class State:
     def muted(self, session_id: str, cwd: str = "") -> bool:
         """Use explicit cwd or the last recorded path; without either, check session mutes only."""
         project = self._mute_project(session_id, cwd)
+        condition = (
+            "(scope = 'session' AND target = ?) OR (scope = 'project' AND target = ? AND ? != '')"
+        )
+        params = (session_id, project, project)
+        # An UPDATE that matches no rows still takes SQLite's writer lock.
+        if (
+            self.connection.execute(
+                f"SELECT 1 FROM mutes WHERE {condition} LIMIT 1", params
+            ).fetchone()
+            is None
+        ):
+            return False
         with self.connection:
             cursor = self.connection.execute(
-                "UPDATE mutes SET touched_at = ? WHERE (scope = 'session' AND target = ?) "
-                "OR (scope = 'project' AND target = ? AND ? != '')",
-                (time.time(), session_id, project, project),
+                f"UPDATE mutes SET touched_at = ? WHERE {condition}", (time.time(), *params)
             )
         return bool(cursor.rowcount)
 
@@ -1005,6 +1015,26 @@ class State:
             self.connection.execute("DELETE FROM interactions WHERE note_id = ?", (identifier,))
             self.connection.execute("DELETE FROM reminders WHERE note_id = ?", (identifier,))
 
+    def _active_note_rows(self, session_id: str, skip: set[str]) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            "SELECT notes.id, notes.topic, notes.summary, "
+            "coalesce(reminders.expanded, 0) AS expanded "
+            "FROM notes LEFT JOIN reminders ON reminders.note_id = notes.id "
+            "WHERE notes.session_id = ? AND notes.status = 'new' "
+            "ORDER BY notes.created_at ASC, notes.id ASC",
+            (session_id,),
+        )
+        return [
+            {
+                "id": row["id"],
+                "topic": row["topic"],
+                "summary": row["summary"],
+                "expanded": bool(row["expanded"]),
+            }
+            for row in rows
+            if row["id"] not in skip
+        ]
+
     def active_notes(
         self,
         session_id: str,
@@ -1016,27 +1046,18 @@ class State:
         if not include_muted and self.muted(session_id, cwd):
             return {"notes": [], "notices": []}
         skip_set = set(skip)
-        with contextlib.nullcontext() if include_muted else self._transaction():
-            rows = self.connection.execute(
-                "SELECT notes.id, notes.topic, notes.summary, "
-                "coalesce(reminders.expanded, 0) AS expanded "
-                "FROM notes LEFT JOIN reminders ON reminders.note_id = notes.id "
-                "WHERE notes.session_id = ? AND notes.status = 'new' "
-                "ORDER BY notes.created_at ASC, notes.id ASC",
-                (session_id,),
-            ).fetchall()
-            notes = [
-                {
-                    "id": row["id"],
-                    "topic": row["topic"],
-                    "summary": row["summary"],
-                    "expanded": bool(row["expanded"]),
-                }
-                for row in rows
-                if row["id"] not in skip_set
-            ]
-            if include_muted:
-                return {"notes": notes, "notices": []}
+        if include_muted:
+            return {"notes": self._active_note_rows(session_id, skip_set), "notices": []}
+        # Observe an empty queue and its notes in one read snapshot. Another
+        # session's writer must not block a refresh that has nothing to drain.
+        with self.connection:
+            self.connection.execute("BEGIN")
+            if not self.has_notifications(session_id):
+                return {"notes": self._active_note_rows(session_id, skip_set), "notices": []}
+        # Do not upgrade the read transaction: reacquire the writer lock and
+        # read both notes and notifications again before consuming anything.
+        with self._transaction():
+            notes = self._active_note_rows(session_id, skip_set)
             returned_ids = {note["id"] for note in notes}
             notices: list[str] = []
             remove_ids: list[int] = []
