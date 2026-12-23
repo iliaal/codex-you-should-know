@@ -201,11 +201,72 @@ def test_ancestry_search_is_bounded(monkeypatch, codex_depth, expected):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Reads Linux procfs")
-def test_linux_snapshot_reads_the_running_python_process():
+def test_linux_snapshot_does_not_read_the_running_python_arguments():
     parent, executable, arguments = host.process_info(os.getpid())
     assert parent == os.getppid()
     assert Path(executable).samefile(sys.executable)
-    assert arguments == sys.orig_argv
+    assert arguments == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Exercises the Linux procfs adapter")
+@pytest.mark.parametrize(
+    "wrapper_args",
+    [None, b"x" * 1_048_577, b"unterminated"],
+    ids=["unavailable", "oversized", "unterminated"],
+)
+@pytest.mark.parametrize("codex_args, expected", [(b"codex\0exec\0", True), (b"codex\0", False)])
+def test_linux_wrapper_arguments_do_not_hide_native_host(
+    monkeypatch, wrapper_args, codex_args, expected
+):
+    opened = []
+
+    def open_snapshot(path, mode):
+        assert mode == "rb"
+        pid = int(path.parent.name)
+        opened.append((pid, path.name))
+        if path.name == "stat":
+            return io.BytesIO(f"{pid} (test) S {800 if pid == 900 else 1} 0 0 0\n".encode())
+        assert path.name == "cmdline"
+        if pid == 900:
+            if wrapper_args is None:
+                raise PermissionError("wrapper arguments unavailable")
+            return io.BytesIO(wrapper_args)
+        return io.BytesIO(codex_args)
+
+    def readlink(path):
+        return "/bin/sh" if path.parent.name == "900" else "/opt/bin/codex"
+
+    monkeypatch.setattr(host.os, "getppid", lambda: 900)
+    monkeypatch.setattr(Path, "open", open_snapshot)
+    monkeypatch.setattr(host.os, "readlink", readlink)
+    assert host.noninteractive_host() is expected
+    assert opened == [(900, "stat"), (800, "stat"), (800, "cmdline")]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Exercises the Linux procfs adapter")
+@pytest.mark.parametrize(
+    "native_args",
+    [None, b"x" * 1_048_577, b"unterminated"],
+    ids=["unavailable", "oversized", "unterminated"],
+)
+def test_linux_unreadable_native_arguments_do_not_use_outer_host(monkeypatch, native_args):
+    opened = []
+
+    def open_snapshot(path, mode):
+        assert mode == "rb"
+        pid = int(path.parent.name)
+        opened.append((pid, path.name))
+        if path.name == "stat":
+            return io.BytesIO(f"{pid} (codex) S 800 0 0 0\n".encode())
+        if native_args is None:
+            raise PermissionError("native arguments unavailable")
+        return io.BytesIO(native_args)
+
+    monkeypatch.setattr(host.os, "getppid", lambda: 900)
+    monkeypatch.setattr(Path, "open", open_snapshot)
+    monkeypatch.setattr(host.os, "readlink", lambda path: "/opt/bin/codex")
+    assert not host.noninteractive_host()
+    assert opened == [(900, "stat"), (900, "cmdline")]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Exercises the Linux procfs adapter")
