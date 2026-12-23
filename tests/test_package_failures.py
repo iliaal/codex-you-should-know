@@ -1,5 +1,6 @@
 import importlib.util
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -253,3 +254,97 @@ def test_successful_publish_cleans_previous_package(packages):
     assert (output / "README.md").read_bytes() == (source / "README.md").read_bytes()
     assert not list(output.parent.glob(".ysk-build-*"))
     assert not list(output.parent.glob(".ysk-previous-*"))
+
+
+@pytest.mark.parametrize(
+    "cleanup", ["previous-tree", "previous-directory", "staging", "first-build-staging"]
+)
+def test_cleanup_failure_after_publish_keeps_success_and_reports_path(
+    packages, monkeypatch, capsys, cleanup
+):
+    source, output, before = packages
+    expected = dict(before)
+    expected.pop("previous-output")
+    expected["README.md"] = (before["README.md"][0], ("file", b"New package content.\n"))
+    if cleanup == "first-build-staging":
+        output = source.parent / "fresh output"
+    # Verify that the destination really contains the new build, not just the
+    # previous package left in place after a swallowed publication failure.
+    (source / "README.md").write_bytes(b"New package content.\n")
+    failures = []
+    real_rmtree = builder.shutil.rmtree
+    real_rmdir = Path.rmdir
+    real_cleanup = builder.tempfile.TemporaryDirectory.cleanup
+
+    def fail_tree(path, *args, **kwargs):
+        path = Path(path)
+        if path.name == "package" and path.parent.name.startswith(".ysk-previous-"):
+            # Simulate deletion of part of the old output before an inaccessible
+            # subdirectory stops removal.
+            (path / "previous-output").unlink()
+            failures.append(path.parent)
+            raise PermissionError("synthetic previous tree cleanup failure")
+        return real_rmtree(path, *args, **kwargs)
+
+    def fail_directory(path):
+        if path.name.startswith(".ysk-previous-"):
+            failures.append(path)
+            raise PermissionError("synthetic previous directory cleanup failure")
+        return real_rmdir(path)
+
+    def fail_staging(temporary):
+        failures.append(Path(temporary.name))
+        real_cleanup(temporary)
+        raise PermissionError("synthetic staging cleanup failure")
+
+    if cleanup == "previous-tree":
+        monkeypatch.setattr(builder.shutil, "rmtree", fail_tree)
+    elif cleanup == "previous-directory":
+        monkeypatch.setattr(Path, "rmdir", fail_directory)
+    else:
+        monkeypatch.setattr(builder.tempfile.TemporaryDirectory, "cleanup", fail_staging)
+
+    monkeypatch.setattr(builder, "__file__", str(source / "scripts/package_plugin.py"))
+    monkeypatch.setattr(sys, "argv", ["package_plugin.py", "--output", str(output)])
+    builder.main()
+    assert snapshot(output) == expected
+    assert len(failures) == 1
+    report = capsys.readouterr()
+    assert report.out == f"{output}\n"
+    warning = report.err
+    assert "Warning:" in warning
+    assert str(failures[0]) in warning
+    assert "synthetic" in warning
+    if cleanup == "previous-tree":
+        assert (failures[0] / "package/README.md").read_bytes() == before["README.md"][1][1]
+        assert not (failures[0] / "package/previous-output").exists()
+    elif cleanup == "previous-directory":
+        assert list(failures[0].iterdir()) == []
+    # Avoid leaving the deliberately failed temporary cleanup to pytest.
+    if failures[0].exists():
+        real_rmtree(failures[0])
+
+
+def test_cleanup_failure_does_not_mask_publish_failure(packages, monkeypatch, capsys):
+    source, output, before = packages
+    real_replace = builder.os.replace
+    real_rmdir = Path.rmdir
+
+    def fail_publish(staged, destination):
+        if Path(staged).parent.name.startswith(".ysk-build-") and destination == output:
+            raise OSError("synthetic publish failure")
+        return real_replace(staged, destination)
+
+    def fail_directory(path):
+        if path.name.startswith(".ysk-previous-"):
+            raise PermissionError("synthetic empty backup cleanup failure")
+        return real_rmdir(path)
+
+    monkeypatch.setattr(builder.os, "replace", fail_publish)
+    monkeypatch.setattr(Path, "rmdir", fail_directory)
+    with pytest.raises(OSError, match="synthetic publish failure"):
+        builder.build_package(source, output)
+    assert snapshot(output) == before
+    warning = capsys.readouterr().err
+    assert "Warning:" in warning
+    assert "synthetic empty backup cleanup failure" in warning

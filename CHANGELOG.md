@@ -10,7 +10,9 @@
 
 - A failed package rebuild restores the previous owned output. If restoration
   also fails, the previous package is kept in a separate recovery directory
-  and its path is reported.
+  and its path is reported. If publishing succeeds but removing the backup
+  or staging directory fails, the builder reports success and warns with the
+  cleanup path instead of reporting a failed build.
 - `status` distinguishes new `omp` event sightings from Codex hooks, so
   ordinary `omp` sessions no longer warn about a missing Codex display hook
   or optional mute-prompt event. Existing unprefixed sightings remain visible.

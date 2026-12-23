@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -28,6 +29,10 @@ def reject_symlinks(path: Path) -> None:
             raise ValueError(f"Refusing symlink path: {part}")
 
 
+def warn_cleanup(path: Path, error: OSError) -> None:
+    print(f"Warning: could not clean package directory {path}: {error}", file=sys.stderr)
+
+
 def publish_package(staged: Path, destination: Path) -> None:
     if not destination.exists():
         os.replace(staged, destination)
@@ -49,11 +54,21 @@ def publish_package(staged: Path, destination: Path) -> None:
                     f"Could not restore output; previous package preserved at {previous}"
                 ) from error
             raise
-        else:
-            shutil.rmtree(previous)
-    finally:
+    except BaseException:
         if not previous.exists():
-            backup_directory.rmdir()
+            try:
+                backup_directory.rmdir()
+            except OSError as error:
+                warn_cleanup(backup_directory, error)
+        raise
+
+    # Publication has committed; a failed cleanup must not turn success
+    # into a build failure or attempt to restore a partially deleted tree.
+    try:
+        shutil.rmtree(previous)
+        backup_directory.rmdir()
+    except OSError as error:
+        warn_cleanup(backup_directory, error)
 
 
 def build_package(source: Path, destination: Path) -> Path:
@@ -85,8 +100,9 @@ def build_package(source: Path, destination: Path) -> Path:
         if not path.is_file():
             raise ValueError(f"Missing package file: {path}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".ysk-build-", dir=destination.parent) as temporary:
-        staged = Path(temporary) / "package"
+    temporary = tempfile.TemporaryDirectory(prefix=".ysk-build-", dir=destination.parent)
+    try:
+        staged = Path(temporary.name) / "package"
         staged.mkdir()
         for path in files:
             target = staged / path.relative_to(source)
@@ -94,6 +110,11 @@ def build_package(source: Path, destination: Path) -> Path:
             shutil.copyfile(path, target)
         (staged / MARKER).write_text(marker, encoding="utf-8")
         publish_package(staged, destination)
+    finally:
+        try:
+            temporary.cleanup()
+        except OSError as error:
+            warn_cleanup(Path(temporary.name), error)
     return destination
 
 
