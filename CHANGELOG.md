@@ -8,6 +8,9 @@
 
 ### Fixed
 
+- A failed package rebuild restores the previous owned output. If restoration
+  also fails, the previous package is kept in a separate recovery directory
+  and its path is reported.
 - `status` distinguishes new `omp` event sightings from Codex hooks, so
   ordinary `omp` sessions no longer warn about a missing Codex display hook
   or optional mute-prompt event. Existing unprefixed sightings remain visible.
