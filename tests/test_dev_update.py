@@ -289,6 +289,83 @@ def test_published_install_switches_to_local_and_repeated_install_is_unchanged(i
     assert not list((root / ".scratch").glob("dev-update-backup-*"))
 
 
+@pytest.mark.parametrize("has_installed_plugin", [True, False])
+def test_verified_install_succeeds_when_backup_cleanup_fails(
+    installation, monkeypatch, capsys, has_installed_plugin
+):
+    root, fake = installation
+    if not has_installed_plugin:
+        fake.plugins = []
+    bundle = updater.build(root)
+    monkeypatch.setattr(updater, "__file__", str(root / "scripts/dev_update.py"))
+    monkeypatch.setattr(updater, "check_git_state", lambda root: None)
+    monkeypatch.setattr(updater, "validate", lambda root: None)
+    monkeypatch.setattr(updater, "build", lambda root: bundle)
+    original = shutil.rmtree
+    failed = []
+
+    def remove(path, *args, **kwargs):
+        if Path(path).name.startswith("dev-update-backup-"):
+            # Cleanup may already have removed part of the old backup.
+            (Path(path) / "previous.json").unlink()
+            failed.append(Path(path))
+            raise PermissionError("backup directory is read-only")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", remove)
+    assert updater.main(["--no-fetch"]) == 0
+    assert len(failed) == 1
+    assert failed[0].is_dir()
+    assert fake.marketplace["root"] == str(bundle)
+    assert fake.plugins[0]["version"] == bundle.name
+    assert fake.plugins[0]["enabled"] is True
+    assert updater.package_contents(updater.installed_package(fake.plugins[0])) == (
+        updater.package_contents(bundle)
+    )
+    output = capsys.readouterr()
+    assert f"Installed {updater.PLUGIN} {bundle.name}" in output.out
+    assert "Reopen the Codex client" in output.out
+    assert str(failed[0]) in output.err
+    assert "backup directory is read-only" in output.err
+    assert "Update stopped" not in output.err
+    assert "Installation failed" not in output.err
+    assert "Restored" not in output.err
+    assert [c for c in fake.calls if c[:2] == ("marketplace", "add")] == [
+        ("marketplace", "add", str(bundle))
+    ]
+
+
+def test_failed_backup_cleanup_preserves_original_error(installation, monkeypatch, capsys):
+    root, fake = installation
+    bundle = updater.build(root)
+    before = updater.package_contents(updater.installed_package(fake.plugins[0]))
+    registered = fake.marketplace.copy()
+    monkeypatch.setattr(updater, "__file__", str(root / "scripts/dev_update.py"))
+    monkeypatch.setattr(updater, "check_git_state", lambda root: None)
+    monkeypatch.setattr(updater, "validate", lambda root: None)
+    monkeypatch.setattr(updater, "build", lambda root: bundle)
+
+    def copy(*args, **kwargs):
+        raise OSError("original backup copy failure")
+
+    def remove(path):
+        raise PermissionError("backup cleanup failure")
+
+    monkeypatch.setattr(shutil, "copytree", copy)
+    monkeypatch.setattr(shutil, "rmtree", remove)
+    assert updater.main(["--no-fetch"]) == 1
+    output = capsys.readouterr()
+    assert "Update stopped: original backup copy failure" in output.err
+    assert "backup cleanup failure" in output.err
+    backup = list((root / ".scratch").glob("dev-update-backup-*"))
+    assert len(backup) == 1
+    assert str(backup[0]) in output.err
+    assert "Installed " not in output.out
+    assert fake.marketplace == registered
+    assert updater.package_contents(updater.installed_package(fake.plugins[0])) == before
+    assert not [c for c in fake.calls if "add" in c or "remove" in c]
+
+
 def test_failed_install_restores_previous_files_without_network(installation, capsys):
     root, fake = installation
     bundle = updater.build(root)
