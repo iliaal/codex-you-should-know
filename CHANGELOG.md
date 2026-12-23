@@ -15,6 +15,11 @@
   ordinary `omp` sessions no longer warn about a missing Codex display hook
   or optional mute-prompt event. Existing unprefixed sightings remain visible.
 
+- On Linux, headless Codex detection skips command-line reads for non-Codex
+  ancestors, so an unavailable or long wrapper argument list no longer hides
+  an otherwise identifiable `codex exec` or `codex review` process. Native
+  Codex arguments and the nearest-host boundary are still checked.
+
 - `ysk on` and `ysk on project` report when the other mute still blocks
   reviews in this session, instead of claiming reviews are enabled.
 

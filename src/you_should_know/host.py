@@ -63,6 +63,10 @@ def process_info(pid: int) -> tuple[int, str, list[str]]:
     with (directory / "stat").open("rb") as stream:
         parent = int(stream.read(4096).rsplit(b")", 1)[1].split()[1])
     executable = os.readlink(directory / "exe").removesuffix(" (deleted)")
+    # Only native Codex arguments can establish a subcommand boundary.
+    # A wrapper's unavailable or oversized command line must not hide its parent.
+    if not CODEX_EXECUTABLE.fullmatch(Path(executable).name):
+        return parent, executable, []
     with (directory / "cmdline").open("rb") as stream:
         raw = stream.read(1_048_577)
     if len(raw) > 1_048_576 or not raw.endswith(b"\0"):
