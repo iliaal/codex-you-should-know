@@ -1028,3 +1028,40 @@ def test_omp_active_include_muted_lists_notes_without_draining_notices(
 
     code, out, _ = omp_active(monkeypatch, capsys, data_dir, "inc-m", "--cwd", cwd)
     assert code == 0 and json.loads(out)["notices"] == []
+
+
+def test_omp_event_can_review_active_branch_after_oversized_abandoned_output(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    path = write_omp_session(
+        tmp_path / "branched.jsonl",
+        [
+            user_entry("root", None, "Verify the current settings."),
+            tool_result_entry("abandoned", "root", "old", "x" * 1_100_000),
+            tool_result_entry("active", "root", "new", "Current settings are valid."),
+        ],
+    )
+    requests: list[dict] = []
+
+    def respond(request: dict) -> dict:
+        requests.append(request)
+        return host_ok_reply(request, clear_response())
+
+    code, out, err = omp_event(
+        monkeypatch,
+        capsys,
+        tmp_path / "data",
+        {
+            "session_id": "oversized-abandoned",
+            "hook_event_name": "Stop",
+            "transcript_path": str(path),
+            "leaf_id": "active",
+            "cwd": str(tmp_path),
+        },
+        host_responder=respond,
+    )
+    assert code == 0, err
+    assert json.loads(out)["status"] == "clear"
+    assert len(requests) == 1
+    request = json.dumps(requests[0])
+    assert "Current settings are valid." in request and "xxxxx" not in request

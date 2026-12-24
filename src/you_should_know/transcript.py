@@ -661,8 +661,13 @@ def _omp_parse_stream(
     *,
     complete_only: bool,
     location: dict[str, Any],
-    digest: Any = None,
+    checkpoint: dict[str, str] | None = None,
 ) -> tuple[list[_OmpEntry], dict[str, _OmpEntry], bool]:
+    digest = None
+    if checkpoint is not None:
+        import hashlib
+
+        digest = hashlib.sha256()
     raw_rows: list[tuple[dict[str, Any], int, int, int, bytes | str | None]] = []
     incomplete_tail = False
     try:
@@ -670,6 +675,7 @@ def _omp_parse_stream(
             stream,
             complete_only=complete_only,
             location=location,
+            checkpoint=checkpoint,
             digest=digest,
         ):
             if row is None:
@@ -793,12 +799,12 @@ def _read_omp(
                     if prefix_digest.hexdigest() != expected_checkpoint["sha256"]:
                         raise TranscriptChanged("Transcript prefix changed; review restarted")
                     stream.seek(0)
-                digest = hashlib.sha256() if checkpoint is not None else None
+                record_checkpoint: dict[str, str] | None = {} if checkpoint is not None else None
                 all_entries, entries_by_id, incomplete_tail = _omp_parse_stream(
                     stream,
                     complete_only=complete_only,
                     location=location,
-                    digest=digest,
+                    checkpoint=record_checkpoint,
                 )
                 cursor = stream.tell()
                 if expected_checkpoint is not None:
@@ -896,8 +902,10 @@ def _read_omp(
                         total -= len(removed) + 2
                         omitted = True
                 if checkpoint is not None:
-                    assert digest is not None
-                    sha256 = digest.hexdigest()
+                    # _records may replace its digest while consuming an oversized
+                    # line. Its checkpoint describes exactly the complete prefix.
+                    assert record_checkpoint is not None
+                    sha256 = record_checkpoint["sha256"]
                     checkpoint.update(
                         path=str(path.resolve()),
                         sha256=sha256,
