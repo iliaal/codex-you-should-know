@@ -593,8 +593,25 @@ def _omp_visible_frames(
 
 
 def _omp_resolve_physical_leaf(
-    all_entries: list[_OmpEntry], entries_by_id: dict[str, _OmpEntry]
+    all_entries: list[_OmpEntry],
+    entries_by_id: dict[str, _OmpEntry],
+    last_oversized: dict[str, Any] | None,
+    location: dict[str, Any],
+    *,
+    since: int | None = None,
 ) -> str | None:
+    # Omitted records have no parsed entry/parent/active-leaf identity. A
+    # trailing one may be the actual physical leaf, so do not infer an older
+    # one. During adoption an unchanged, pre-checkpoint sibling is irrelevant.
+    if (
+        last_oversized is not None
+        and (since is None or last_oversized["byte_offset"] >= since)
+        and (not all_entries or last_oversized["byte_offset"] > all_entries[-1].start)
+    ):
+        location.update(last_oversized)
+        if since is not None:
+            raise TranscriptChanged("Oversized omp record after reviewed leaf; review restarted")
+        raise TranscriptUnavailable("Cannot resolve omp leaf after an oversized record")
     if not all_entries:
         return None
     last = all_entries[-1]
@@ -604,6 +621,19 @@ def _omp_resolve_physical_leaf(
             return None
         if isinstance(active, str) and (active == last.entry_id or active in entries_by_id):
             return active
+        if (
+            isinstance(active, str)
+            and last_oversized is not None
+            and (since is None or last.start >= since)
+        ):
+            # The explicit pointer may identify an omitted entry; the ordinary
+            # fallback cannot establish the selected branch in that case.
+            location.update(last_oversized)
+            if since is not None:
+                raise TranscriptChanged(
+                    "Oversized omp record obscures active leaf; review restarted"
+                )
+            raise TranscriptUnavailable("Cannot resolve omp active leaf after an oversized record")
         for entry in reversed(all_entries):
             candidate = entry.row.get("activeLeafId", entry.entry_id)
             if candidate == entry.entry_id:
@@ -662,7 +692,7 @@ def _omp_parse_stream(
     complete_only: bool,
     location: dict[str, Any],
     checkpoint: dict[str, str] | None = None,
-) -> tuple[list[_OmpEntry], dict[str, _OmpEntry], bool]:
+) -> tuple[list[_OmpEntry], dict[str, _OmpEntry], bool, dict[str, Any] | None]:
     digest = None
     if checkpoint is not None:
         import hashlib
@@ -670,6 +700,7 @@ def _omp_parse_stream(
         digest = hashlib.sha256()
     raw_rows: list[tuple[dict[str, Any], int, int, int, bytes | str | None]] = []
     incomplete_tail = False
+    last_oversized: dict[str, Any] | None = None
     try:
         for row, marker in _records(
             stream,
@@ -681,6 +712,8 @@ def _omp_parse_stream(
             if row is None:
                 if marker == _INCOMPLETE:
                     incomplete_tail = True
+                else:
+                    last_oversized = location.copy()
                 continue
             raw_rows.append(
                 (
@@ -741,7 +774,7 @@ def _omp_parse_stream(
             entry = _OmpEntry(row, entry_id, start, end, line_number, line_prefix)
             all_entries.append(entry)
             entries_by_id[entry_id] = entry
-    return all_entries, entries_by_id, incomplete_tail
+    return all_entries, entries_by_id, incomplete_tail, last_oversized
 
 
 def _read_omp(
@@ -800,7 +833,7 @@ def _read_omp(
                         raise TranscriptChanged("Transcript prefix changed; review restarted")
                     stream.seek(0)
                 record_checkpoint: dict[str, str] | None = {} if checkpoint is not None else None
-                all_entries, entries_by_id, incomplete_tail = _omp_parse_stream(
+                all_entries, entries_by_id, incomplete_tail, last_oversized = _omp_parse_stream(
                     stream,
                     complete_only=complete_only,
                     location=location,
@@ -813,7 +846,9 @@ def _read_omp(
                     base_leaf = (
                         leaf_id
                         if leaf_id is not None
-                        else _omp_resolve_physical_leaf(all_entries, entries_by_id)
+                        else _omp_resolve_physical_leaf(
+                            all_entries, entries_by_id, last_oversized, location
+                        )
                     )
                     if base_leaf is None:
                         raise TranscriptChanged("Transcript branch cleared; review restarted")
@@ -827,7 +862,9 @@ def _read_omp(
                         )
                     target_leaf = base_leaf
                     if adopt_advanced_leaf:
-                        phys_leaf = _omp_resolve_physical_leaf(all_entries, entries_by_id)
+                        phys_leaf = _omp_resolve_physical_leaf(
+                            all_entries, entries_by_id, last_oversized, location, since=offset
+                        )
                         if phys_leaf is None:
                             raise TranscriptChanged("Transcript branch cleared; review restarted")
                         if phys_leaf != base_leaf and entries_by_id[phys_leaf].start >= max(
@@ -859,7 +896,9 @@ def _read_omp(
                     resolved = (
                         leaf_id
                         if leaf_id is not None
-                        else _omp_resolve_physical_leaf(all_entries, entries_by_id)
+                        else _omp_resolve_physical_leaf(
+                            all_entries, entries_by_id, last_oversized, location
+                        )
                     )
                     if resolved is None:
                         target_leaf = ""
@@ -1152,13 +1191,15 @@ def last_assistant_message(path: Path, *, reader: str = "codex", leaf_id: str | 
     if reader == "omp":
         try:
             with _stream(path, location) as stream:
-                all_entries, entries_by_id, _ = _omp_parse_stream(
+                all_entries, entries_by_id, _, last_oversized = _omp_parse_stream(
                     stream, complete_only=True, location=location
                 )
                 resolved = (
                     leaf_id
                     if leaf_id is not None
-                    else _omp_resolve_physical_leaf(all_entries, entries_by_id)
+                    else _omp_resolve_physical_leaf(
+                        all_entries, entries_by_id, last_oversized, location
+                    )
                 )
                 if resolved is not None:
                     active_chain, _ = _omp_walk_chain(entries_by_id, resolved, location)

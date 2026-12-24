@@ -11,7 +11,9 @@
 - `omp` transcript checkpoints include every complete physical record, even
   oversized tool output on an abandoned branch. Reviews of a valid active
   branch are no longer withdrawn solely because such a record was omitted
-  from the visible context.
+  from the visible context. If an oversized record obscures the inferred
+  active leaf or arrives after the last identifiable entry during confirmation,
+  the review cannot proceed on an older branch.
 
 - A failed package rebuild restores the previous owned output. If restoration
   also fails, the previous package is kept in a separate recovery directory

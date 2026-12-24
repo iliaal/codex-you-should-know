@@ -752,3 +752,139 @@ def test_omp_rejects_rewrite_inside_oversized_abandoned_record(tmp_path: Path) -
         read_since_snapshot(
             path, cursor, reader="omp", leaf_id="active", expected_checkpoint=checkpoint
         )
+
+
+@pytest.mark.parametrize("kind", ["tool", "assistant"])
+def test_omp_oversized_tail_does_not_infer_an_older_leaf(tmp_path: Path, kind: str) -> None:
+    large_text = "Report row\n" * 110_000
+    tail = (
+        tool_result_entry("large", "known", "tc", large_text)
+        if kind == "tool"
+        else assistant_entry("large", "known", large_text)
+    )
+    path = write_omp_session(
+        tmp_path / "oversized-tail.jsonl",
+        [
+            user_entry("root", None, "Review settings."),
+            assistant_entry("known", "root", "Done."),
+            tail,
+        ],
+    )
+    for reader in (read_snapshot, read_transcript, last_assistant_message):
+        with pytest.raises(TranscriptUnavailable, match="oversized record"):
+            reader(path, reader="omp")
+    # An explicit, available leaf still selects its complete historical branch.
+    assert last_assistant_message(path, reader="omp", leaf_id="known") == "Done."
+    checkpoint: dict[str, str] = {}
+    rendered, offset = read_snapshot(path, reader="omp", leaf_id="known", checkpoint=checkpoint)
+    assert "Done." in rendered
+    delta, cursor = read_since_snapshot(
+        path,
+        offset,
+        reader="omp",
+        leaf_id="known",
+        expected_checkpoint=checkpoint,
+        adopt_advanced_leaf=True,
+    )
+    assert delta == "" and cursor == offset
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("kind", ["tool", "assistant"])
+def test_omp_oversized_new_tail_refuses_ambiguous_advancement(
+    tmp_path: Path, explicit: bool, kind: str
+) -> None:
+    path = write_omp_session(
+        tmp_path / "new-tail.jsonl",
+        [user_entry("root", None, "Review settings."), assistant_entry("known", "root", "Done.")],
+    )
+    checkpoint: dict[str, str] = {}
+    _, offset = read_snapshot(path, reader="omp", leaf_id="known", checkpoint=checkpoint)
+    text = "Report row\n" * 110_000
+    row = (
+        tool_result_entry("large", "known", "tc", text)
+        if kind == "tool"
+        else assistant_entry("large", "known", text)
+    )
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+    error = TranscriptChanged if explicit else TranscriptUnavailable
+    with pytest.raises(error, match="[Oo]versized") as exc:
+        read_since_snapshot(
+            path,
+            offset,
+            reader="omp",
+            leaf_id="known" if explicit else None,
+            expected_checkpoint=checkpoint,
+            adopt_advanced_leaf=True,
+        )
+    assert exc.value.diagnostics["byte_offset"] == offset
+
+
+def test_omp_oversized_record_cannot_hide_selected_active_leaf(tmp_path: Path) -> None:
+    path = write_omp_session(
+        tmp_path / "active-pointer.jsonl",
+        [user_entry("root", None, "Review settings."), assistant_entry("known", "root", "Done.")],
+    )
+    checkpoint: dict[str, str] = {}
+    _, offset = read_snapshot(path, reader="omp", leaf_id="known", checkpoint=checkpoint)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(tool_result_entry("large", "known", "tc", "Report row\n" * 110_000)) + "\n"
+        )
+        handle.write(
+            json.dumps(
+                {"type": "label", "id": "marker", "parentId": "known", "activeLeafId": "large"}
+            )
+            + "\n"
+        )
+    with pytest.raises(TranscriptUnavailable, match="active leaf"):
+        read_snapshot(path, reader="omp")
+    with pytest.raises(TranscriptChanged, match="active leaf"):
+        read_since_snapshot(
+            path,
+            offset,
+            reader="omp",
+            leaf_id="known",
+            expected_checkpoint=checkpoint,
+            adopt_advanced_leaf=True,
+        )
+    # A fresh explicit selection may intentionally choose the older branch.
+    selected: dict[str, str] = {}
+    _, selected_offset = read_snapshot(path, reader="omp", leaf_id="known", checkpoint=selected)
+    unchanged, cursor = read_since_snapshot(
+        path,
+        selected_offset,
+        reader="omp",
+        leaf_id="known",
+        expected_checkpoint=selected,
+        adopt_advanced_leaf=True,
+    )
+    assert unchanged == "" and cursor == selected_offset
+    # A later parsed pointer to the intact branch is sufficient to disambiguate.
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(
+                {"type": "label", "id": "restored", "parentId": "known", "activeLeafId": "known"}
+            )
+            + "\n"
+        )
+    assert last_assistant_message(path, reader="omp") == "Done."
+    delta, _ = read_since_snapshot(
+        path,
+        offset,
+        reader="omp",
+        leaf_id="known",
+        expected_checkpoint=checkpoint,
+        adopt_advanced_leaf=True,
+    )
+    assert delta == ""
+
+
+def test_omp_oversized_only_entry_is_not_empty_history(tmp_path: Path) -> None:
+    path = write_omp_session(
+        tmp_path / "oversized-only.jsonl",
+        [user_entry("root", None, "Report row\n" * 110_000)],
+    )
+    with pytest.raises(TranscriptUnavailable, match="oversized record"):
+        read_snapshot(path, reader="omp")
