@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -644,3 +645,110 @@ def test_omp_adopt_advanced_leaf_ignores_preexisting_abandoned_sibling_after_lea
     )
     assert delta == ""
     assert cursor == offset
+
+
+@pytest.mark.parametrize("include_title", [False, True])
+@pytest.mark.parametrize("explicit_leaf", [False, True])
+def test_omp_checkpoint_hashes_oversized_abandoned_branch(
+    tmp_path: Path, include_title: bool, explicit_leaf: bool
+) -> None:
+    path = write_omp_session(
+        tmp_path / "oversized-branch.jsonl",
+        [
+            user_entry("root", None, "Keep current settings."),
+            tool_result_entry("abandoned", "root", "old", "x" * 2_100_000),
+            assistant_entry("active", "root", "Kept current settings."),
+        ],
+        include_title=include_title,
+    )
+    leaf = "active" if explicit_leaf else None
+    raw = path.read_bytes()
+    checkpoint: dict[str, str] = {}
+    rendered, cursor = read_snapshot(path, reader="omp", leaf_id=leaf, checkpoint=checkpoint)
+    assert "Keep current settings." in rendered and "Kept current settings." in rendered
+    assert "xxxxx" not in rendered
+    assert cursor == len(raw)
+    assert checkpoint["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert checkpoint["leaf_id"] == "active"
+
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(assistant_entry("next", "active", "Verified settings.")) + "\n")
+    updated: dict[str, str] = {}
+    rendered, cursor = read_since_snapshot(
+        path,
+        cursor,
+        reader="omp",
+        leaf_id=leaf,
+        expected_checkpoint=checkpoint,
+        checkpoint=updated,
+        adopt_advanced_leaf=True,
+    )
+    assert "Verified settings." in rendered and "Kept current settings." not in rendered
+    assert cursor == path.stat().st_size
+    assert updated["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert updated["leaf_id"] == "next"
+
+
+def test_omp_checkpoint_partial_oversized_sibling_then_completed(
+    tmp_path: Path,
+) -> None:
+    path = write_omp_session(
+        tmp_path / "partial-branch.jsonl",
+        [user_entry("root", None, "Review active branch.")],
+    )
+    prefix = path.read_bytes()
+    partial = json.dumps(tool_result_entry("old", "root", "tc", "x" * 2_100_000))
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(partial)
+    checkpoint: dict[str, str] = {}
+    rendered, cursor = read_snapshot(path, reader="omp", leaf_id="root", checkpoint=checkpoint)
+    assert "Incomplete final transcript record omitted" in rendered
+    assert cursor == len(prefix)
+    assert checkpoint["sha256"] == hashlib.sha256(prefix).hexdigest()
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("\n")
+        handle.write(json.dumps(assistant_entry("active", "root", "Active result.")) + "\n")
+    updated: dict[str, str] = {}
+    rendered, cursor = read_since_snapshot(
+        path,
+        cursor,
+        reader="omp",
+        leaf_id="active",
+        expected_checkpoint=checkpoint,
+        checkpoint=updated,
+    )
+    assert "Active result." in rendered and "xxxxx" not in rendered
+    assert cursor == path.stat().st_size
+    assert updated["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_omp_oversized_active_ancestor_is_not_treated_as_complete_context(tmp_path: Path) -> None:
+    path = write_omp_session(
+        tmp_path / "oversized-active.jsonl",
+        [
+            user_entry("root", None, "Review my work."),
+            tool_result_entry("big", "root", "tc", "x" * 1_100_000),
+            assistant_entry("active", "big", "Result."),
+        ],
+    )
+    with pytest.raises(TranscriptFormatError, match="Missing ancestor 'big'"):
+        read_snapshot(path, reader="omp", leaf_id="active", checkpoint={})
+
+
+def test_omp_rejects_rewrite_inside_oversized_abandoned_record(tmp_path: Path) -> None:
+    path = write_omp_session(
+        tmp_path / "rewritten-branch.jsonl",
+        [
+            user_entry("root", None, "Review current branch."),
+            tool_result_entry("abandoned", "root", "old", "x" * 1_100_000),
+            assistant_entry("active", "root", "Current result."),
+        ],
+    )
+    checkpoint: dict[str, str] = {}
+    _, cursor = read_snapshot(path, reader="omp", leaf_id="active", checkpoint=checkpoint)
+    raw = path.read_bytes()
+    path.write_bytes(raw.replace(b"xxxxx", b"yyyyy", 1))
+    with pytest.raises(TranscriptChanged, match="Transcript prefix changed"):
+        read_since_snapshot(
+            path, cursor, reader="omp", leaf_id="active", expected_checkpoint=checkpoint
+        )

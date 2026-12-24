@@ -8,6 +8,11 @@
 
 ### Fixed
 
+- `omp` transcript checkpoints include every complete physical record, even
+  oversized tool output on an abandoned branch. Reviews of a valid active
+  branch are no longer withdrawn solely because such a record was omitted
+  from the visible context.
+
 - A failed package rebuild restores the previous owned output. If restoration
   also fails, the previous package is kept in a separate recovery directory
   and its path is reported. If publishing succeeds but removing the backup
