@@ -30,6 +30,13 @@
 - `ysk on` and `ysk on project` report when the other mute still blocks
   reviews in this session, instead of claiming reviews are enabled.
 
+- Bare answers such as `3` reach the assistant when its choices are headings or
+  labels (`### Option 1`, `**A:** Keep`) or its closing question ends in a quote
+  or parenthesis, instead of dismissing the note.
+- Checking the assistant's message for choices no longer slows down on long runs
+  of blank lines: a message with 20,000 took 5 ms instead of 12 s (median of
+  3 runs) on Linux x86-64 (Intel Xeon at 2.10 GHz).
+
 - Marking a queued note known or dismissed also removes its pending alert.
   The next notification hook remains read-only if there is nothing else to show.
 

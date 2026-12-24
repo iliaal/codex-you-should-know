@@ -1,6 +1,7 @@
 import io
 import json
 import sqlite3
+import time
 
 import pytest
 from review_responses import clear_response
@@ -203,6 +204,34 @@ def test_configured_review_focus_reaches_reviewer(state, transcript, monkeypatch
         "Choose:\n**1.** Keep\n**2.** Replace\n**3.** Dismiss",
         "Choose:\n[1] Keep\n[2] Replace\n[3] Dismiss",
         "Choose:\n(A) Keep\n(B) Replace\n(C) Dismiss",
+        "Choose:\n### 1. Keep\nSame file.\n### 2. Replace\nNew file.\nTell me which.",
+        "Choose:\n> 1. Keep\n>2. Replace\nTell me which.",
+        "Choose:\n+ 1. Keep\n+ 2. Replace\nTell me which.",
+        "Choose:\n\u2022 1. Keep\n\u2022 2. Replace\nTell me which.",
+        "Choose:\n1: Keep\n2: Replace\nTell me which.",
+        "Choose:\n**A:** Keep\n**B**: Replace\nTell me which.",
+        "Choose:\n1 - Keep\n2 - Replace\nTell me which.",
+        "Choose:\n**A** \u2013 Keep\n**B** \u2014 Replace\nTell me which.",
+        "Choose:\n1\ufe0f\u20e3 Keep\n2\u20e3 Replace\nTell me which.",
+        "Choose:\n### Option 1\nKeep it.\n### Option 2\nReplace it.\nTell me which.",
+        "Choose:\n- **OPTION A** keeps it.\n- **Option B** replaces it.\nTell me which.",
+        "Choose:\nChoice 1 keeps it.\nChoice 2 replaces it.\nTell me which.",
+        "Choose:\nApproach 1 keeps it.\nApproach 2 replaces it.\nTell me which.",
+        "Choose:\nPlan A keeps it.\nPlan B replaces it.\nTell me which.",
+        "I can replace it (or should I keep it?)",
+        'It comes down to "keep or replace?"',
+        "It comes down to 'keep or replace?'",
+        "It comes down to \u201ckeep or replace?\u201d",
+        "It comes down to \u2018keep or replace?\u2019",
+        "\u00ab Garder ou remplacer ? \u00bb",
+        "\uff08\u4fdd\u7559\u5417\uff1f\uff09",
+        "\u300c\u4fdd\u7559\u5417\uff1f\u300d",
+        "\u300e\u4fdd\u7559\u5417\uff1f\u300f",
+        "[Keep or replace?]",
+        "~~Keep?~~",
+        "*Keep or replace?*",
+        "__Keep or replace?__",
+        "```\nKeep or replace?\n```",
     ],
 )
 @pytest.mark.parametrize("answer", ["3", "dismiss"])
@@ -221,6 +250,48 @@ def test_agent_answers_are_not_swallowed(
     }
     assert hook(monkeypatch, capsys, event) == {}
     assert state.note(identifier)["status"] == "new"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Fixed the parser (all tests pass).",
+        "### 1. Summary\nFixed the parser.",
+        "Option 1: kept the file.",
+        "- Plan a migration\n- Plan a rollback",
+        "Option handling is fixed.\nOption parsing is fixed.",
+        "Started 10:15\n10:15 build\n10:45 tests",
+        "2026: first release\n2027: second release",
+        "3.11 passes\n3.12 passes",
+        "#1 is fixed\n#2 is fixed",
+        "A- for tests\nB- for docs",
+        "1 -5 ms\n2 -7 ms",
+        "Option Handling is fixed.\nOption Parsing is fixed.",
+        "Keep or replace? I kept it.",
+    ],
+)
+def test_bare_reply_works_after_ordinary_message(
+    state, transcript, finding, monkeypatch, capsys, message
+):
+    identifier = state.save("s", finding, 100, notify=True)
+    state.deliver("s", ready=True, turn_id="done")
+    append(transcript, "message", role="assistant", content=message)
+    event = {
+        "session_id": "s",
+        "hook_event_name": "UserPromptSubmit",
+        "turn_id": "next",
+        "transcript_path": str(transcript),
+        "prompt": "3",
+    }
+    assert hook(monkeypatch, capsys, event)["continue"] is False
+    assert state.note(identifier)["status"] == "dismissed"
+
+
+def test_blank_lines_do_not_stall_choice_detection(transcript):
+    append(transcript, "message", role="assistant", content="Done." + "\n" * 20_000 + "Bye.")
+    started = time.perf_counter()
+    assert cli.assistant_waiting(str(transcript)) is False
+    assert time.perf_counter() - started < 5
 
 
 def test_prefixed_reply_works_when_agent_has_question(
