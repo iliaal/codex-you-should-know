@@ -1048,12 +1048,23 @@ class State:
         skip_set = set(skip)
         if include_muted:
             return {"notes": self._active_note_rows(session_id, skip_set), "notices": []}
-        # Observe an empty queue and its notes in one read snapshot. Another
-        # session's writer must not block a refresh that has nothing to drain.
+        # Observe the queue and its notes in one read snapshot. Another
+        # session's writer must not block a refresh that has nothing to drain,
+        # including queued notes excluded by the current branch's skip list.
         with self.connection:
             self.connection.execute("BEGIN")
-            if not self.has_notifications(session_id):
-                return {"notes": self._active_note_rows(session_id, skip_set), "notices": []}
+            pending = self.has_notifications(session_id)
+            notes = self._active_note_rows(session_id, skip_set)
+            if not pending:
+                return {"notes": notes, "notices": []}
+            returned_ids = {note["id"] for note in notes}
+            if not any(
+                row["note_id"] is None or row["note_id"] in returned_ids
+                for row in self.connection.execute(
+                    "SELECT note_id FROM notifications WHERE session_id = ?", (session_id,)
+                )
+            ):
+                return {"notes": notes, "notices": []}
         # Do not upgrade the read transaction: reacquire the writer lock and
         # read both notes and notifications again before consuming anything.
         with self._transaction():
