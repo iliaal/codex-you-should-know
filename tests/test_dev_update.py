@@ -169,6 +169,100 @@ def test_modified_existing_bundle_is_not_replaced(source):
     assert (bundle / "README.md").read_text() == "local modification\n"
 
 
+@pytest.mark.parametrize("reuse", [False, True])
+@pytest.mark.parametrize("prepare_only", [False, True])
+def test_development_build_succeeds_with_staging_cleanup_failure(
+    source, monkeypatch, capsys, reuse, prepare_only
+):
+    existing = updater.build(source) if reuse else None
+    before = updater.package_contents(existing) if existing else None
+    monkeypatch.setattr(updater, "__file__", str(source / "scripts/dev_update.py"))
+    monkeypatch.setattr(updater, "check_git_state", lambda root: None)
+    monkeypatch.setattr(updater, "require_closed_codex", lambda root: None)
+    monkeypatch.setattr(updater, "validate", lambda root: None)
+    installed = []
+    monkeypatch.setattr(updater, "install", lambda root, bundle: installed.append(bundle))
+    original = shutil.rmtree
+    failed = []
+
+    def remove(path, *args, **kwargs):
+        if Path(path).name.startswith(".build-"):
+            failed.append(Path(path))
+            raise PermissionError("development staging cleanup failure")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", remove)
+    args = ["--no-fetch", "--prepare-only"] if prepare_only else ["--no-fetch"]
+    assert updater.main(args) == 0
+    assert len(failed) == 1 and failed[0].is_dir()
+    bundles = [p for p in failed[0].parent.iterdir() if not p.name.startswith(".")]
+    assert len(bundles) == 1
+    bundle = bundles[0]
+    assert json.loads((bundle / ".codex-plugin/plugin.json").read_text())["version"] == bundle.name
+    assert (bundle / "README.md").read_bytes() == (source / "README.md").read_bytes()
+    if reuse:
+        assert bundle == existing
+        assert updater.package_contents(bundle) == before
+    assert installed == ([] if prepare_only else [bundle])
+    output = capsys.readouterr()
+    assert f"Built {bundle.name}" in output.out
+    if prepare_only:
+        assert "Preparation complete" in output.out
+    assert "Warning:" in output.err and str(failed[0]) in output.err
+    assert "development staging cleanup failure" in output.err
+    assert "Update stopped" not in output.err
+
+
+@pytest.mark.parametrize("modified", [False, True])
+def test_development_build_failure_preserved_when_staging_cleanup_fails(
+    source, monkeypatch, capsys, modified
+):
+    existing = updater.build(source) if modified else None
+    if existing:
+        (existing / "README.md").write_text("local modification")
+    before = updater.package_contents(existing) if existing else None
+    monkeypatch.setattr(updater, "__file__", str(source / "scripts/dev_update.py"))
+    monkeypatch.setattr(updater, "check_git_state", lambda root: None)
+    monkeypatch.setattr(updater, "validate", lambda root: None)
+    monkeypatch.setattr(
+        updater, "install", lambda *args: pytest.fail("Installed after failed preparation")
+    )
+    replace = os.replace
+    remove_tree = shutil.rmtree
+    failed = []
+
+    def publish(src, dest, *args, **kwargs):
+        if Path(dest).parent == source / "dist/development":
+            raise OSError("original publication failure")
+        return replace(src, dest, *args, **kwargs)
+
+    def remove(path, *args, **kwargs):
+        if Path(path).name.startswith(".build-"):
+            failed.append(Path(path))
+            raise PermissionError("development staging cleanup failure")
+        return remove_tree(path, *args, **kwargs)
+
+    if not modified:
+        monkeypatch.setattr(os, "replace", publish)
+    monkeypatch.setattr(shutil, "rmtree", remove)
+    assert updater.main(["--prepare-only", "--no-fetch"]) == 1
+    assert len(failed) == 1 and failed[0].is_dir()
+    output = capsys.readouterr()
+    assert "Warning:" in output.err and str(failed[0]) in output.err
+    assert "development staging cleanup failure" in output.err
+    expected = (
+        "Update stopped: Existing development bundle was modified"
+        if modified
+        else "Update stopped: original publication failure"
+    )
+    assert expected in output.err
+    assert "Preparation complete" not in output.out
+    bundles = [p for p in failed[0].parent.iterdir() if not p.name.startswith(".")]
+    assert bundles == ([existing] if modified else [])
+    if modified:
+        assert updater.package_contents(existing) == before
+
+
 class FakeCodex:
     def __init__(self, root, source):
         self.home = root / "fake codex home"

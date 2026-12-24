@@ -39,7 +39,9 @@
 
 - A verified development installation reports success even if removing the old
   backup fails, with a warning that identifies the leftover directory. Failed
-  backup preparation retains its original error if cleanup also fails.
+  backup preparation retains its original error if cleanup also fails. Cleanup
+  of the development bundle staging directory likewise warns without changing
+  a successful build or masking an earlier build error.
 
 ### Performance
 
