@@ -343,16 +343,19 @@ def _text_content(value: object) -> str:
     return "\n".join(text)
 
 
-def _visible_frame(label: str, text: str) -> str:
+def _visible_frame(label: str, text: str, *, body_only: bool = False) -> str:
+    # ASCII needs no UTF-8 validation or rendered frame when only the body is read.
+    if body_only and label.isascii() and text.isascii():
+        return text
     block = frame(label, text)
     try:
         block.encode("utf-8")
     except UnicodeEncodeError as error:
         raise TranscriptError("Transcript visible content contains invalid Unicode") from error
-    return block
+    return text if body_only else block
 
 
-def _visible_item(payload: dict) -> tuple[str, bool] | None:
+def _visible_item(payload: dict, *, body_only: bool = False) -> tuple[str, bool] | None:
     kind = payload.get("type")
     if kind == "message":
         role = payload.get("role")
@@ -368,7 +371,7 @@ def _visible_item(payload: dict) -> tuple[str, bool] | None:
             payload.get("phase") == "final_answer" or payload.get("channel") == "final"
         ):
             label = _FINAL_ASSISTANT
-        return (_visible_frame(label, text), role == "user") if text else None
+        return (_visible_frame(label, text, body_only=body_only), role == "user") if text else None
     if kind in {"function_call", "custom_tool_call"}:
         field = "arguments" if kind == "function_call" else "input"
         name = payload.get("name")
@@ -376,13 +379,17 @@ def _visible_item(payload: dict) -> tuple[str, bool] | None:
             raise TranscriptError("Transcript tool call is missing its name or input")
         text = _text_content(payload[field])
         call_id = payload.get("call_id", "unknown")
-        return _visible_frame(f"tool call: {name}; id={call_id}", text), False
+        return _visible_frame(f"tool call: {name}; id={call_id}", text, body_only=body_only), False
     if kind in {"function_call_output", "custom_tool_call_output"}:
         if "output" not in payload:
             raise TranscriptError("Transcript tool result is missing its output field")
         text = _text_content(payload["output"])
         call_id = payload.get("call_id", "unknown")
-        return (_visible_frame(f"tool result: id={call_id}", text), False) if text else None
+        return (
+            (_visible_frame(f"tool result: id={call_id}", text, body_only=body_only), False)
+            if text
+            else None
+        )
     return None
 
 
@@ -1192,9 +1199,9 @@ def last_assistant_message(path: Path, *, reader: str = "codex", leaf_id: str | 
             recognized = True
             if kind != "response_item":
                 continue
-            visible = _visible_item(payload)
+            visible = _visible_item(payload, body_only=True)
             if visible and payload.get("type") == "message" and payload.get("role") == "assistant":
-                latest = next(source_blocks(visible[0]))[1]
+                latest = visible[0]
         if not recognized:
             raise TranscriptError("Empty or unsupported transcript; expected a Codex JSONL rollout")
     return latest

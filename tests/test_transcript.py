@@ -437,6 +437,36 @@ def test_latest_assistant_message_ignores_analysis_and_tool_output(tmp_path: Pat
     assert last_assistant_message(rollout(tmp_path, message("user", "Question?"))) == ""
 
 
+def test_waiting_check_does_not_materialize_ascii_frames(tmp_path, monkeypatch):
+    from you_should_know import cli, transcript
+
+    path = rollout(
+        tmp_path,
+        message("user", "Inspect results"),
+        {"type": "function_call", "name": "read", "arguments": "report"},
+        {"type": "function_call_output", "output": "status=ready\n" * 5000},
+        {"type": "custom_tool_call", "name": "patch", "input": "edit"},
+        {"type": "custom_tool_call_output", "output": "updated"},
+        {**message("assistant", "Ready to proceed?"), "phase": "final_answer"},
+        message("user", "Thanks"),
+    )
+    original = transcript.frame
+    rendered = []
+
+    def track(label, text):
+        rendered.append(label)
+        return original(label, text)
+
+    monkeypatch.setattr(transcript, "frame", track)
+    assert cli.assistant_waiting(str(path))
+    assert rendered == []
+    # The review reader still needs the complete frames and their labels.
+    assert ("assistant final", "Ready to proceed?") in list(
+        source_blocks(read_transcript(path, 100_000))
+    )
+    assert "tool result: id=unknown" in rendered
+
+
 @pytest.mark.parametrize("offset", [-1, True, 1.5])
 def test_read_since_rejects_invalid_cursors(tmp_path: Path, offset) -> None:
     with pytest.raises(ValueError, match="offset"):
