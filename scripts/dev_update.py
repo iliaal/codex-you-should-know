@@ -211,8 +211,9 @@ def build(root: Path) -> Path:
     destination = root / "dist/development"
     packaging["reject_symlinks"](destination)
     destination.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".build-", dir=destination) as temporary:
-        staged = packaging["build_package"](root, Path(temporary) / "package")
+    temporary = tempfile.TemporaryDirectory(prefix=".build-", dir=destination)
+    try:
+        staged = packaging["build_package"](root, Path(temporary.name) / "package")
         digest = hashlib.sha256()
         for path in sorted(staged.rglob("*")):
             if path.is_file() and path.name != packaging["MARKER"]:
@@ -240,6 +241,11 @@ def build(root: Path) -> Path:
                 )
         else:
             os.replace(staged, bundle)
+    finally:
+        try:
+            temporary.cleanup()
+        except OSError as error:
+            packaging["warn_cleanup"](Path(temporary.name), error)
     print(f"Built {data['version']} at {bundle}", flush=True)
     return bundle
 
