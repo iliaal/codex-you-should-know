@@ -57,6 +57,12 @@
 
 ### Performance
 
+- When the empty-conversation prompt with known/dismissed topics exceeds the
+  history byte budget (after pruning older note summaries as needed), find the
+  fitting topic prefix without repeatedly reserializing shorter lists. A local
+  synthetic review with 600 retained topics and a stub reviewer took 20.78
+  instead of 197.50 ms (17 pairs, Linux x86-64 AMD EPYC 9V74, Python 3.12);
+  smaller histories had no reliable gain. Prompts and topic order are unchanged.
 - Skip reading and hashing all retained session IDs during Stop and status
   cleanup when there are no review lock files. In a local Linux x86-64
   rehearsal (AMD EPYC 9V74, Python 3.12), a Stop hook with 10,000 retained

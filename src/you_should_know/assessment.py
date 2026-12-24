@@ -444,8 +444,14 @@ claim is false or contradicted. This requires evidence quotes from both sides.
             notes.append({key: note.get(key, "unknown") for key in ("topic", "summary", "status")})
     topics = list(dict.fromkeys(topic_key(topic) for topic in known_topics if topic.strip()))
 
-    def render(conversation: str) -> str:
-        history = json.dumps({"previous_notes": notes, "known_topics": topics}, ensure_ascii=False)
+    def render(conversation: str, topic_count: int | None = None) -> str:
+        history = json.dumps(
+            {
+                "previous_notes": notes,
+                "known_topics": topics if topic_count is None else topics[:topic_count],
+            },
+            ensure_ascii=False,
+        )
         return (
             instructions
             + "\nHistory (JSON):\n"
@@ -461,8 +467,17 @@ claim is false or contradicted. This requires evidence quotes from both sides.
     while notes and len(prompt.encode()) > MAX_PROMPT_BYTES:
         notes.pop()
         prompt = render(transcript)
-    while topics and len(render("").encode()) > MAX_PROMPT_BYTES // 4:
-        topics.pop()
+    if topics and len(render("").encode()) > MAX_PROMPT_BYTES // 4:
+        # The rendered JSON grows strictly with each additional topic.
+        # Find the same newest-first prefix without serializing every shorter history.
+        low, high = 0, len(topics) - 1
+        while low < high:
+            middle = (low + high + 1) // 2
+            if len(render("", middle).encode()) <= MAX_PROMPT_BYTES // 4:
+                low = middle
+            else:
+                high = middle - 1
+        del topics[low:]
     prompt = render(transcript)
     if len(prompt.encode()) <= MAX_PROMPT_BYTES:
         return prompt, transcript
