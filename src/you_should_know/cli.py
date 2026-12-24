@@ -742,17 +742,28 @@ def assistant_waiting(
     if not path:
         return True
     try:
-        message = last_assistant_message(Path(path)).rstrip().rstrip("*_` ")
+        message = last_assistant_message(Path(path))
     except TranscriptError as error:
         if on_error is not None:
             on_error(error)
         return True
+    # Closing marks can follow the question: "(or wait?)", "**Ship it?**", a code fence.
+    closing = "*_`~\"')]\u201d\u2019\u00bb\uff09\u300d\u300f"
+    last = next((c for c in reversed(message) if not c.isspace() and c not in closing), None)
     # Also full-width (U+FF1F, common in Chinese and Japanese) and Arabic (U+061F) marks.
-    if message.endswith(("?", "\uff1f", "\u061f")):
+    if last in ("?", "\uff1f", "\u061f"):
         return True
     options = re.findall(
-        r"(?m)^\s*(?:[-*]\s+)?[*_`]*(?:\d+[.)]|[A-Za-z][.)]|"
-        r"\[(?:\d+|[A-Za-z])\]|\((?:\d+|[A-Za-z])\))[*_`]*\s+",
+        r"""(?mx)
+        ^[^\S\n]* (?: (?:[-*+\u2022]|\#{1,6})[^\S\n]+ | >[^\S\n]* )* [*_`]*
+        (?:
+            (?: \d+[.)] | [A-Za-z][.)] | \[(?:\d+|[A-Za-z])\] | \((?:\d+|[A-Za-z])\) ) [*_`]*\s
+          | (?:\d{1,2}|[A-Za-z]) (?: [*_`]*:[*_`]*\s | [*_`]*[^\S\n]+[-\u2013\u2014]\s )
+          | [0-9]\ufe0f?\u20e3
+          # An uppercase letter only: "Plan a rollback" is a sentence.
+          | (?i:option|choice|approach|plan)[^\S\n]+(?:\d{1,2}|[A-Z])\b
+        )
+        """,
         message,
     )
     return len(options) >= 2

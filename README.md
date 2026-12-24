@@ -186,7 +186,7 @@ The initial reply options appear when the turn finishes. Use the `ysk` prefix to
 | `ysk 2` | Mark the topic as known so it stays suppressed while retained. |
 | `ysk 3` | Dismiss the note and suppress its topic while retained. |
 
-Bare numbers and phrases such as `tell me more` and `dismiss` also work unless the assistant's latest message ends with a question or includes numbered or lettered choices. In those cases, the menu asks for `ysk N`, and unprefixed answers reach the assistant. The prefix is also required when the transcript is unavailable. By default, reply shortcuts expire ten minutes after the latest menu appears (`reply_timeout_seconds`, 600 seconds); continuing ordinary work pauses them until the next end-of-turn menu.
+Bare numbers and phrases such as `tell me more` and `dismiss` also work unless the assistant's latest message ends with a question or includes at least two numbered or lettered choices on separate lines, such as `1. Keep`, `### Option 1`, or `**A:** Keep`. In those cases, the menu asks for `ysk N`, and unprefixed answers reach the assistant. The prefix is also required when the transcript is unavailable. By default, reply shortcuts expire ten minutes after the latest menu appears (`reply_timeout_seconds`, 600 seconds); continuing ordinary work pauses them until the next end-of-turn menu.
 
 After you choose **1**, the plugin displays the explanation and evidence with only these options:
 
