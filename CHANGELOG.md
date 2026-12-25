@@ -109,6 +109,12 @@
   637.04 to 389.69 µs and peak traced Python allocation from 112,889 to 2,517
   bytes (Python 3.11.18, AMD EPYC 9V74 Linux x86-64). Late citations showed no
   clear time change. Quote and source checks are unchanged.
+- When clipping transcript or reviewer-excerpt text, search only around each
+  cut for an existing truncation marker instead of scanning the preceding
+  text. A local synthetic review with 240 80 KB tool results and a stub
+  reviewer took 143.82 instead of 159.85 ms (21 pairs, Linux x86-64 AMD EPYC
+  9V74, Python 3.12); a 120-result, 4 KB control showed no reliable gain.
+  Review prompts and truncation boundaries are unchanged.
 
 ## [0.3.10] - 2026-12-17
 
