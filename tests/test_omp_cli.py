@@ -1065,3 +1065,39 @@ def test_omp_event_can_review_active_branch_after_oversized_abandoned_output(
     assert len(requests) == 1
     request = json.dumps(requests[0])
     assert "Current settings are valid." in request and "xxxxx" not in request
+
+
+def test_omp_confirmation_with_oversized_new_output_withdraws_candidate(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    data_dir = tmp_path / "data"
+    path = settings_session(tmp_path / "long-report.jsonl")
+    finding = settings_finding()
+    responder = stub_finding_then_confirm(finding)
+
+    def review(request: dict) -> dict:
+        if request["kind"] == "confirmation":
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    json.dumps(tool_result_entry("report", "e4", "tc", "Report row\n" * 110_000))
+                    + "\n"
+                )
+        return responder(request)
+
+    code, out, _ = omp_event(
+        monkeypatch,
+        capsys,
+        data_dir,
+        {
+            "session_id": "long-report",
+            "hook_event_name": "Stop",
+            "transcript_path": str(path),
+            "leaf_id": "e4",
+            "cwd": str(tmp_path),
+        },
+        host_responder=review,
+    )
+    assert code == 0
+    result = json.loads(out)
+    assert result["status"] == "withdrawn" and "Oversized omp record" in result["reason"]
+    assert result.get("note") is None
