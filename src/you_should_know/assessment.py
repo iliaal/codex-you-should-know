@@ -328,15 +328,31 @@ def _excerpt_parts(blocks: list[tuple[str, str]], keep: int) -> str:
     return "\n\n".join(head) + marker + "\n\n".join(tail)
 
 
-def _excerpt(text: str, keep: int) -> str:
-    if len(text) <= keep:
-        return text
-    marker = "\n[... conversation shortened to fit reviewer input budget ...]\n"
+class _ExcerptPlan(NamedTuple):
+    blocks: list[tuple[str, str]]
+    users: list[int]
+    finals: list[int]
+    sizes: list[int]
+
+
+def _plan_excerpt(text: str) -> _ExcerptPlan:
     blocks = list(source_blocks(text))
     users = [index for index, (label, _) in enumerate(blocks) if label == "user"][-3:]
     finals = [index for index, (label, _) in enumerate(blocks) if label == _FINAL_ASSISTANT][-2:]
+    sizes = (
+        [sum(len(part) for part in body.split(_TRUNCATED)) for _, body in blocks]
+        if users or finals
+        else []
+    )
+    return _ExcerptPlan(blocks, users, finals, sizes)
+
+
+def _excerpt(text: str, keep: int, plan: _ExcerptPlan | None = None) -> str:
+    if len(text) <= keep:
+        return text
+    marker = "\n[... conversation shortened to fit reviewer input budget ...]\n"
+    blocks, users, finals, sizes = _plan_excerpt(text) if plan is None else plan
     if users or finals:
-        sizes = [sum(len(part) for part in body.split(_TRUNCATED)) for _, body in blocks]
         # The final byte-budget pass must not undo the transcript reader's
         # protection of recent requests. Divide reserved space between them.
         per_user = keep // (3 * max(1, len(users)))
@@ -482,11 +498,13 @@ claim is false or contradicted. This requires evidence quotes from both sides.
     if len(prompt.encode()) <= MAX_PROMPT_BYTES:
         return prompt, transcript
     low, high = 0, len(transcript)
-    shown = _excerpt(transcript, 0)
+    # Every trial clips the same transcript; reuse its frame boundaries and sizes.
+    plan = _plan_excerpt(transcript) if transcript else None
+    shown = _excerpt(transcript, 0, plan)
     best = render(shown)
     while low <= high:
         keep = (low + high) // 2
-        conversation = _excerpt(transcript, keep)
+        conversation = _excerpt(transcript, keep, plan)
         candidate = render(conversation)
         if len(candidate.encode()) <= MAX_PROMPT_BYTES:
             best, low = candidate, keep + 1
@@ -553,14 +571,19 @@ contradicts an assistant claim, retain a quote from each side in your evidence.
     if len(prompt.encode()) <= MAX_PROMPT_BYTES:
         return prompt, original + "\n\n" + subsequent
     low, high = 0, len(original) + len(subsequent)
-    before, after = _excerpt(original, 0), _excerpt(subsequent, 0)
+    original_plan = _plan_excerpt(original) if original else None
+    subsequent_plan = _plan_excerpt(subsequent) if subsequent else None
+    before, after = _excerpt(original, 0, original_plan), _excerpt(subsequent, 0, subsequent_plan)
     best, shown = render(before, after), before + "\n\n" + after
     while low <= high:
         keep = (low + high) // 2
         after_keep = min(len(subsequent), keep * 2 // 3)
         before_keep = min(len(original), keep - after_keep)
         after_keep = min(len(subsequent), keep - before_keep)
-        before, after = _excerpt(original, before_keep), _excerpt(subsequent, after_keep)
+        before, after = (
+            _excerpt(original, before_keep, original_plan),
+            _excerpt(subsequent, after_keep, subsequent_plan),
+        )
         prompt = render(before, after)
         if len(prompt.encode()) <= MAX_PROMPT_BYTES:
             best, low = prompt, keep + 1

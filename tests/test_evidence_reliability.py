@@ -171,6 +171,50 @@ def test_recent_requests_survive_both_transcript_and_model_input_limits(tmp_path
     )
 
 
+@pytest.mark.parametrize("kind", ["review", "confirmation", "confirmation-empty", "short"])
+def test_prompt_clipping_indexes_each_nonempty_transcript_at_most_once(monkeypatch, kind):
+    original = "\n\n".join(
+        [
+            frame("user", "Keep the original inventory report."),
+            *[frame(f"tool result: id={i}", "庫存紀錄" * 180) for i in range(120)],
+            frame("assistant final", "The original report was retained."),
+        ]
+    )
+    subsequent = "\n\n".join(
+        [
+            frame("user", "Now verify the revised report."),
+            *[frame(f"tool result: id=later-{i}", "確認資料" * 180) for i in range(120)],
+            frame("assistant final", "The revised report was verified."),
+        ]
+    )
+    calls = []
+    real_source_blocks = assessment.source_blocks
+
+    def track(text):
+        calls.append(text)
+        return real_source_blocks(text)
+
+    monkeypatch.setattr(assessment, "source_blocks", track)
+    candidate = assessment.Finding("topic", "summary", "explanation", ["report"])
+    if kind == "short":
+        prompt, shown = assessment.prepare_prompt(frame("user", "short report"), [])
+        assert "short report" in shown
+        assert calls == []
+        return
+    if kind == "review":
+        prompt, shown = assessment.prepare_prompt(original, [])
+        assert calls == [original]
+    else:
+        later = subsequent if kind == "confirmation" else ""
+        prompt, shown = assessment.prepare_confirmation_prompt(candidate, original, later)
+        assert calls == ([original, subsequent] if later else [original])
+        if later:
+            assert "The revised report was verified." in shown
+    assert len(prompt.encode()) <= assessment.MAX_PROMPT_BYTES
+    assert "shortened to fit reviewer input budget" in shown
+    assert "The original report was retained." in shown
+
+
 def test_confirmation_preparation_validates_only_shown_original_and_subsequent_text():
     candidate = assessment.Finding("topic", "summary", "explanation", ["BEFORE"])
     original = frame(

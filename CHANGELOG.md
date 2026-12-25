@@ -85,6 +85,14 @@
   showing a banner or notification when `ctx.runEphemeralTurn`, an active
   model, or `tools: false` is unavailable (inspect with `/ysk status`). Codex
   hooks, `backend.py`, and manual CLI checks are unchanged.
+- When review or confirmation prompts exceed the final UTF-8 byte budget,
+  reuse each conversation's parsed frames, protected message indexes and body
+  sizes across the clipping search. In local synthetic checks with a stub
+  reviewer and multilingual tool output, confirmation at the default 60,000
+  character context took 22.81 instead of 29.41 ms; a review at a configured
+  140,000 character context took 39.71 instead of 59.54 ms (17 paired runs,
+  Linux x86-64 AMD EPYC 9V74, Python 3.12). ASCII controls that fit the byte
+  budget showed no reliable gain. Prompts and review outcomes are unchanged.
 - Finding and confirmation validation stream framed transcript blocks, stopping
   once all quotes and required sources match. With citations halfway through
   a 57,433-character tool-heavy transcript, confirmation validation fell from
