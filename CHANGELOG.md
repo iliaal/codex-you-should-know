@@ -8,6 +8,10 @@
 
 ### Fixed
 
+- If a newly oversized `omp` record makes the active leaf ambiguous between
+  a pending review and confirmation, withdraw the candidate without restarting
+  against the stale leaf. A later valid branch selection can be reviewed.
+
 - `omp` transcript checkpoints include every complete physical record, even
   oversized tool output on an abandoned branch. Reviews of a valid active
   branch are no longer withdrawn solely because such a record was omitted
