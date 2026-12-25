@@ -73,6 +73,14 @@
   sessions and its final check disabled took 35.71 instead of 48.72 ms,
   including Python startup. Lock retention and database cleanup are unchanged.
 
+- The Codex reply-disambiguation scan avoids materializing transcript frames
+  when the visible label and body are both ASCII. A synthetic tool-heavy
+  session with 240 80 KB tool results used 255,973 instead of 411,251 bytes
+  of peak traced Python allocation (38% less); the 120-result, 4 KB control
+  used 21,104 instead of 28,151 bytes (25% less), on Linux x86-64
+  (AMD EPYC 9V74, Python 3.12). No reliable wall-time gain in the larger
+  case; Unicode validation and full review transcript framing are unchanged.
+
 ### Changed
 
 - Under `omp`, run reviews in-process via `ctx.runEphemeralTurn` on the active
