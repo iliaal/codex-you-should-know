@@ -44,10 +44,12 @@
   characters and tabs no longer cut off part of a note, and graphemes stay
   whole.
 - The `omp` active-note refresh reads without taking a writer reservation when
-  the session is unmuted and has no queued notifications, even if it has
-  existing notes. Another session holding a write reservation no longer delays
-  the refresh. Matching mutes still refresh their retention timestamp, and
-  queued notifications still drain in a write transaction.
+  the session is unmuted and has no notifications it can currently drain,
+  including when queued notes are excluded by a branch's skip list or are
+  already resolved or missing. Another session holding a write reservation
+  no longer delays those refreshes. Matching mutes still refresh their
+  retention timestamp, and visible notes and plain notices still drain in a
+  write transaction. Skipped notes remain queued for later branch changes.
 
 - A verified development installation reports success even if removing the old
   backup fails, with a warning that identifies the leftover directory. Failed

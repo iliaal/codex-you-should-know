@@ -118,3 +118,138 @@ def test_matching_mutes_still_refresh_their_retention_timestamp(tmp_path, monkey
             ("project", project): 100.0,
             ("session", "other"): 1.0,
         }
+
+
+@pytest.mark.parametrize("excluded", ["skip", "resolved", "missing"])
+def test_omp_active_with_no_drainable_queue_can_read_during_writer(tmp_path, excluded):
+    with closing(State(tmp_path)) as state:
+        identifier = state.save("current", finding("old branch"), 1000.0, notify=True)
+        assert identifier is not None
+        # A branch reset reads the existing notes without consuming queued
+        # notifications, then supplies their IDs to subsequent refreshes.
+        before_reset = state.active_notes("current", include_muted=True)
+        assert [note["id"] for note in before_reset["notes"]] == [identifier]
+        assert state.has_notifications("current")
+        args = []
+        with state.connection:
+            if excluded == "resolved":
+                # A database retained from an older release can contain a queue
+                # entry for an already resolved note.
+                state.connection.execute(
+                    "UPDATE notes SET status = 'known' WHERE id = ?", (identifier,)
+                )
+            elif excluded == "missing":
+                state.connection.execute("DELETE FROM notes WHERE id = ?", (identifier,))
+            else:
+                args = ["--skip", identifier]
+        with state.connection:
+            state.connection.execute("BEGIN IMMEDIATE")
+            state.connection.execute(
+                "INSERT INTO notifications(session_id, message) VALUES (?, ?)",
+                ("other", "uncommitted notice"),
+            )
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(SCRIPT),
+                    "--data-dir",
+                    str(tmp_path),
+                    "omp",
+                    "active",
+                    "--session",
+                    "current",
+                    *args,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert completed.returncode == 0, completed.stderr
+            assert json.loads(completed.stdout) == {"notes": [], "notices": []}
+        assert state.has_notifications("current")
+        assert state.has_notifications("other")
+        if excluded == "skip":
+            # The note may appear again after changing branch. Do not consume
+            # a notification solely because the current branch excludes it.
+            assert [note["id"] for note in state.active_notes("current")["notes"]] == [identifier]
+            assert not state.has_notifications("current")
+
+
+@pytest.mark.parametrize("kind", ["visible", "notice", "mixed"])
+def test_omp_active_drains_visible_notes_and_plain_notices_despite_skipped_queue(tmp_path, kind):
+    with closing(State(tmp_path)) as state:
+        skipped = state.save("current", finding("skipped"), 1000, notify=True)
+        assert skipped
+        visible = None
+        if kind in ("visible", "mixed"):
+            visible = state.save("current", finding("visible"), 2000, notify=True)
+            assert visible
+        notices = []
+        if kind in ("notice", "mixed"):
+            notices = ["First notice", "Second notice"]
+            for notice in notices:
+                state.queue_error("current", notice)
+        state.queue_error("other", "Other session")
+
+        assert state.active_notes("current", skip=[skipped]) == {
+            "notes": [
+                {
+                    "id": visible,
+                    "topic": "visible",
+                    "summary": "Summary of visible",
+                    "expanded": False,
+                }
+            ]
+            if visible
+            else [],
+            "notices": notices,
+        }
+        rows = state.connection.execute(
+            "SELECT session_id, note_id, message FROM notifications ORDER BY id"
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            ("current", skipped, None),
+            ("other", None, "Other session"),
+        ]
+        assert [note["id"] for note in state.active_notes("current")["notes"]] == (
+            [skipped, visible] if visible else [skipped]
+        )
+        assert not state.has_notifications("current")
+        assert state.has_notifications("other")
+
+
+def test_omp_skipped_queue_and_notes_use_one_snapshot(tmp_path, monkeypatch):
+    with closing(State(tmp_path)) as reader:
+        reader.connection.execute("PRAGMA journal_mode=WAL")
+        skipped = reader.save("current", finding("old branch"), 1000, notify=True)
+        assert skipped
+        with closing(State(tmp_path)) as writer:
+            original = reader.has_notifications
+            visible = None
+
+            def publish_after_queue_read(session_id):
+                nonlocal visible
+                pending = original(session_id)
+                assert pending
+                visible = writer.save("current", finding("later"), 2000, notify=True)
+                assert visible
+                return pending
+
+            with monkeypatch.context() as patch:
+                patch.setattr(reader, "has_notifications", publish_after_queue_read)
+                assert reader.active_notes("current", skip=[skipped]) == {
+                    "notes": [],
+                    "notices": [],
+                }
+
+            assert visible
+            assert [
+                note["id"] for note in reader.active_notes("current", skip=[skipped])["notes"]
+            ] == [visible]
+            assert [
+                row["note_id"]
+                for row in reader.connection.execute(
+                    "SELECT note_id FROM notifications WHERE session_id = 'current'"
+                )
+            ] == [skipped]
