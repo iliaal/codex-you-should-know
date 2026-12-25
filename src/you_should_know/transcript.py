@@ -62,6 +62,20 @@ _OMP_SKIP_ROLES = frozenset(
     }
 )
 _FRAME = re.compile(r"^\[([^\n\]]+); chars=(\d+)\]\n", re.MULTILINE)
+_CONTROLS = tuple(chr(code) for code in range(32) if chr(code) not in "\t\n\r")
+# An escape sequence, or a control character on its own. An unfinished title or device
+# string must not swallow the lines after it.
+_TERMINAL_CODE = re.compile(
+    r"""(?x)
+    \x1b (?:
+        \[ [0-?]* [\x20-/]* [@-~]                  # colors and cursor movement
+      | \] [^\x07\x1b\n]* (?: \x07 | \x1b\\ )     # titles and links
+      | [PX^_] [^\x1b\n]* \x1b\\                  # device strings
+      | [\x20-/]* [0-~]                          # character sets and single functions
+    )
+    | [\x00-\x08\x0b\x0c\x0e-\x1f]
+    """
+)
 
 
 class TranscriptError(ValueError):
@@ -327,9 +341,17 @@ def _records(
         checkpoint["sha256"] = digest.hexdigest()
 
 
+def _strip_terminal_codes(text: str) -> str:
+    """Drop escape sequences and the control characters evidence quotes may not contain."""
+    # Plain text takes this path: substring searches scan it faster than the pattern does.
+    if not any(code in text for code in _CONTROLS):
+        return text
+    return _TERMINAL_CODE.sub("", text)
+
+
 def _text_content(value: object) -> str:
     if isinstance(value, str):
-        return value
+        return _strip_terminal_codes(value)
     if not isinstance(value, list):
         raise TranscriptError("Unsupported transcript content: expected text or content items")
     text = []
@@ -340,7 +362,7 @@ def _text_content(value: object) -> str:
             if not isinstance(item.get("text"), str):
                 raise TranscriptError("Transcript text item is missing its text field")
             text.append(item["text"])
-    return "\n".join(text)
+    return _strip_terminal_codes("\n".join(text))
 
 
 def _visible_frame(label: str, text: str) -> str:
@@ -462,7 +484,7 @@ def _omp_text_content(value: object) -> str:
 
 def _omp_visible_frame(label: str, text: str) -> str:
     try:
-        return _visible_frame(label, text)
+        return _visible_frame(label, _strip_terminal_codes(text))
     except TranscriptError as error:
         raise TranscriptFormatError(str(error)) from error
 
