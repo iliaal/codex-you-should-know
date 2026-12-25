@@ -162,7 +162,10 @@ def _clip(text: str, limit: int) -> str:
 
 def _marker_boundary(text: str, position: int, *, left: bool) -> int:
     """Never leave a piece of an earlier truncation marker inside evidence."""
-    start = text.rfind(_TRUNCATED, 0, position + len(_TRUNCATED))
+    # A marker can cross the cut only if it starts within its own length of it.
+    start = text.rfind(
+        _TRUNCATED, max(0, position - len(_TRUNCATED) + 1), position + len(_TRUNCATED)
+    )
     if start < position < start + len(_TRUNCATED) and start >= 0:
         return start if left else start + len(_TRUNCATED)
     return position
