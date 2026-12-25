@@ -294,6 +294,31 @@ def test_blank_lines_do_not_stall_choice_detection(transcript):
     assert time.perf_counter() - started < 5
 
 
+@pytest.mark.parametrize("choices, expected", [(0, False), (1, False), (2, True), (240, True)])
+def test_choice_detection_with_long_numbered_review(transcript, choices, expected):
+    lines = [f"{i + 1}. Verified module {i + 1}." for i in range(choices)]
+    lines.extend(f"Reviewed module {i + 1}; output matched." for i in range(240))
+    append(transcript, "message", role="assistant", content="\n".join(lines) + "\nDone.")
+    assert cli.assistant_waiting(str(transcript)) is expected
+
+
+def test_choice_detection_stops_after_two_matches(transcript, monkeypatch):
+    append(
+        transcript, "message", role="assistant", content="1. Keep\n2. Replace\n3. Rebuild\nDone."
+    )
+    original = cli.re.finditer
+    consumed = []
+
+    def tracked(pattern, string, *args, **kwargs):
+        for match in original(pattern, string, *args, **kwargs):
+            consumed.append(match.group())
+            yield match
+
+    monkeypatch.setattr(cli.re, "finditer", tracked)
+    assert cli.assistant_waiting(str(transcript)) is True
+    assert consumed == ["1. ", "2. "]
+
+
 def test_prefixed_reply_works_when_agent_has_question(
     state, transcript, finding, monkeypatch, capsys
 ):

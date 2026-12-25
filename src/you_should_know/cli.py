@@ -753,7 +753,7 @@ def assistant_waiting(
     # Also full-width (U+FF1F, common in Chinese and Japanese) and Arabic (U+061F) marks.
     if last in ("?", "\uff1f", "\u061f"):
         return True
-    options = re.findall(
+    options = re.finditer(
         r"""(?mx)
         ^[^\S\n]* (?: (?:[-*+\u2022]|\#{1,6})[^\S\n]+ | >[^\S\n]* )* [*_`]*
         (?:
@@ -766,7 +766,7 @@ def assistant_waiting(
         """,
         message,
     )
-    return len(options) >= 2
+    return next(options, None) is not None and next(options, None) is not None
 
 
 def _normalize_prompt(prompt: Any) -> str:

@@ -115,6 +115,13 @@
   reviewer took 143.82 instead of 159.85 ms (21 pairs, Linux x86-64 AMD EPYC
   9V74, Python 3.12); a 120-result, 4 KB control showed no reliable gain.
   Review prompts and truncation boundaries are unchanged.
+- When the latest Codex assistant reply does not end with a question, stop
+  scanning choices once two labels match. With synthetic 80- and 240-item
+  numbered review summaries, the transcript-reading reply check fell from
+  0.282 to 0.159 ms and from 0.505 to 0.178 ms respectively (17 paired runs
+  of 1,000 checks, Linux x86-64 AMD EPYC 9V74, Python 3.12). Full prompt-hook
+  elapsed time and short, one-label and no-label controls showed no reliable
+  gain. Choice detection is unchanged.
 
 ## [0.3.10] - 2026-12-17
 
