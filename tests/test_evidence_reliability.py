@@ -468,3 +468,65 @@ def test_excerpt_keeps_original_truncation_visible_outside_clipped_source_bodies
     assert blocks[0] == ("tool result: id=1", "first")
     assert all("truncated" not in body and "shortened" not in body for _, body in blocks)
     assert assessment.parse_finding(finding_response(["first"]), shown) is not None
+
+
+def test_excerpt_reuses_intact_frames_but_keeps_marker_and_partial_boundaries(monkeypatch):
+    partial = "以前のデータ" * 20
+    original = "\n\n".join(
+        [
+            frame("user", "retain request"),
+            frame("tool result: id=old", "古い" * 250),
+            frame("tool result: id=partial", partial),
+            frame("tool result: id=marker", "first" + assessment._TRUNCATED + "last"),
+            frame("tool result: id=empty", ""),
+            frame("tool result: id=full", "商品 inventory ok"),
+            frame("assistant final", "final reply"),
+        ]
+    )
+    calls = []
+    excerpt_parts = assessment._excerpt_parts
+
+    def tracked(blocks, keep):
+        calls.append(blocks[0][0])
+        return excerpt_parts(blocks, keep)
+
+    monkeypatch.setattr(assessment, "_excerpt_parts", tracked)
+    shown = assessment._excerpt(original, 70)
+    assert calls == ["tool result: id=partial", "tool result: id=marker"]
+    assert list(source_blocks(shown)) == [
+        ("user", "retain request"),
+        ("tool result: id=partial", partial[:7]),
+        ("tool result: id=partial", partial[-14:]),
+        ("tool result: id=marker", "first"),
+        ("tool result: id=marker", "last"),
+        ("tool result: id=full", "商品 inventory ok"),
+        ("assistant final", "final reply"),
+    ]
+    assert assessment._TRUNCATED.strip() in shown
+    assert assessment.parse_finding(finding_response(["商品 inventory ok"]), shown)
+    with pytest.raises(assessment.AssessmentError):
+        assessment.parse_finding(
+            finding_response(["first" + assessment._TRUNCATED + "last"]), shown
+        )
+
+
+def test_excerpt_does_not_budget_older_activity_after_remaining_space_is_used():
+    original = "\n\n".join(
+        [
+            frame("user", "request"),
+            *[frame(f"tool result: id={i}", "result " * 100) for i in range(20)],
+            frame("assistant final", "final"),
+        ]
+    )
+    plan = assessment._plan_excerpt(original)
+    visited = []
+
+    class TrackedSizes(list):
+        def __getitem__(self, index):
+            visited.append(index)
+            return super().__getitem__(index)
+
+    tracked = plan._replace(sizes=TrackedSizes(plan.sizes))
+    shown = assessment._excerpt(original, 100, tracked)
+    assert shown == assessment._excerpt(original, 100, plan)
+    assert not set(range(1, 20)).intersection(visited)
