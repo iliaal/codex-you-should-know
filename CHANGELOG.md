@@ -61,6 +61,15 @@
 
 ### Performance
 
+- When the full initial review prompt exceeds its UTF-8 byte budget with
+  previous notes, remove the oldest note summaries by their encoded byte
+  lengths instead of rebuilding the conversation prompt for each removal.
+  Local synthetic reviews of Japanese dispatch logs with 40 saved notes
+  and a stub reviewer took 6.08 instead of 11.39 ms (80 tool results) and
+  26.25 instead of 46.58 ms (85), on Linux x86-64 AMD EPYC 9V74, Python 3.12
+  (17 alternating pairs per workload). Shorter transcripts and histories
+  without note trimming showed no reliable gain. Prompts, retained notes,
+  known topics and their order are unchanged.
 - When the empty-conversation prompt with known/dismissed topics exceeds the
   history byte budget (after pruning older note summaries as needed), find the
   fitting topic prefix without repeatedly reserializing shorter lists. A local
