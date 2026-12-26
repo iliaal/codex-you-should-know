@@ -479,10 +479,15 @@ claim is false or contradicted. This requires evidence quotes from both sides.
             )
         )
 
-    prompt = render(transcript)
-    while notes and len(prompt.encode()) > MAX_PROMPT_BYTES:
-        notes.pop()
-        prompt = render(transcript)
+    if notes:
+        prompt_bytes = len(render(transcript).encode())
+        while notes and prompt_bytes > MAX_PROMPT_BYTES:
+            removed = notes.pop()
+            # The JSON list loses one encoded item and (unless now empty) its
+            # comma-space separator. The conversation and topics are unchanged.
+            prompt_bytes -= len(json.dumps(removed, ensure_ascii=False).encode()) + (
+                2 if notes else 0
+            )
     if topics and len(render("").encode()) > MAX_PROMPT_BYTES // 4:
         # The rendered JSON grows strictly with each additional topic.
         # Find the same newest-first prefix without serializing every shorter history.
