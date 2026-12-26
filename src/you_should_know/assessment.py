@@ -340,7 +340,7 @@ def _plan_excerpt(text: str) -> _ExcerptPlan:
     users = [index for index, (label, _) in enumerate(blocks) if label == "user"][-3:]
     finals = [index for index, (label, _) in enumerate(blocks) if label == _FINAL_ASSISTANT][-2:]
     sizes = (
-        [sum(len(part) for part in body.split(_TRUNCATED)) for _, body in blocks]
+        [len(body) - body.count(_TRUNCATED) * len(_TRUNCATED) for _, body in blocks]
         if users or finals
         else []
     )
@@ -362,6 +362,8 @@ def _excerpt(text: str, keep: int, plan: _ExcerptPlan | None = None) -> str:
         protected = set(users) | set(finals)
         remaining = keep - sum(budgets.values())
         for index in reversed(range(len(blocks))):
+            if remaining == 0:
+                break
             if index not in budgets:
                 budgets[index] = min(sizes[index], remaining)
                 remaining -= budgets[index]
@@ -372,7 +374,8 @@ def _excerpt(text: str, keep: int, plan: _ExcerptPlan | None = None) -> str:
             remaining -= extra
         pieces = [marker.strip()]
         previous = -1
-        for index, block in enumerate(blocks):
+        for index in sorted(budgets):
+            block = blocks[index]
             if not budgets[index]:
                 continue
             if index > previous + 1:
@@ -381,6 +384,9 @@ def _excerpt(text: str, keep: int, plan: _ExcerptPlan | None = None) -> str:
                 # Keep one frame per message. A later confirmation may clip
                 # this excerpt again; fragments must not become separate messages.
                 pieces.append(frame(block[0], _clip(block[1], budgets[index])))
+            elif budgets[index] == len(block[1]):
+                # An intact, marker-free frame needs no head/tail excerpt.
+                pieces.append(frame(*block))
             else:
                 pieces.append(_excerpt_parts([block], budgets[index]))
             previous = index
