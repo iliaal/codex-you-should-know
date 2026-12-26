@@ -80,21 +80,6 @@
   used 21,104 instead of 28,151 bytes (25% less), on Linux x86-64
   (AMD EPYC 9V74, Python 3.12). No reliable wall-time gain in the larger
   case; Unicode validation and full review transcript framing are unchanged.
-
-### Changed
-
-- Under `omp`, run reviews in-process via `ctx.runEphemeralTurn` on the active
-  session model (billed to the session provider, reading `ctx.models.current()`
-  on each attempt) over a streaming stdin/stdout line channel instead of
-  spawning the Codex CLI. Never fall back to the Codex CLI on the `omp` path,
-  and treat `config.toml`'s `model` setting as Codex-only. Side turns send the
-  active session context plus the review prompt bounded to
-  `maxContextBytes = 16 * max_context_chars`, pass `tools: false` (which
-  disables prompt-cache reuse of the main turn), pass `onUsage` to suppress
-  session-file `model_usage` entries, and record status `unavailable` without
-  showing a banner or notification when `ctx.runEphemeralTurn`, an active
-  model, or `tools: false` is unavailable (inspect with `/ysk status`). Codex
-  hooks, `backend.py`, and manual CLI checks are unchanged.
 - When review or confirmation prompts exceed the final UTF-8 byte budget,
   reuse each conversation's parsed frames, protected message indexes and body
   sizes across the clipping search. In local synthetic checks with a stub
@@ -115,6 +100,28 @@
   reviewer took 143.82 instead of 159.85 ms (21 pairs, Linux x86-64 AMD EPYC
   9V74, Python 3.12); a 120-result, 4 KB control showed no reliable gain.
   Review prompts and truncation boundaries are unchanged.
+- When the latest Codex assistant reply does not end with a question, stop
+  scanning choices once two labels match. With synthetic 80- and 240-item
+  numbered review summaries, the transcript-reading reply check fell from
+  0.282 to 0.159 ms and from 0.505 to 0.178 ms respectively (17 paired runs
+  of 1,000 checks, Linux x86-64 AMD EPYC 9V74, Python 3.12). Full prompt-hook
+  elapsed time and short, one-label and no-label controls showed no reliable
+  gain. Choice detection is unchanged.
+
+### Changed
+
+- Under `omp`, run reviews in-process via `ctx.runEphemeralTurn` on the active
+  session model (billed to the session provider, reading `ctx.models.current()`
+  on each attempt) over a streaming stdin/stdout line channel instead of
+  spawning the Codex CLI. Never fall back to the Codex CLI on the `omp` path,
+  and treat `config.toml`'s `model` setting as Codex-only. Side turns send the
+  active session context plus the review prompt bounded to
+  `maxContextBytes = 16 * max_context_chars`, pass `tools: false` (which
+  disables prompt-cache reuse of the main turn), pass `onUsage` to suppress
+  session-file `model_usage` entries, and record status `unavailable` without
+  showing a banner or notification when `ctx.runEphemeralTurn`, an active
+  model, or `tools: false` is unavailable (inspect with `/ysk status`). Codex
+  hooks, `backend.py`, and manual CLI checks are unchanged.
 
 ## [0.3.10] - 2026-12-17
 
