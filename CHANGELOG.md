@@ -8,6 +8,11 @@
 
 ### Fixed
 
+- Reject duplicate top-level `omp` branch entry IDs instead of letting a
+  later physical record replace a reviewed leaf or ancestor. If a candidate
+  is pending or being confirmed, withdraw it without publishing a stale note.
+  Distinct entry IDs and nested message IDs retain their existing handling.
+
 - If a newly oversized `omp` record makes the active leaf ambiguous between
   a pending review and confirmation, withdraw the candidate without restarting
   against the stale leaf. A later valid branch selection can be reviewed.

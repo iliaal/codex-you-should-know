@@ -888,3 +888,74 @@ def test_omp_oversized_only_entry_is_not_empty_history(tmp_path: Path) -> None:
     )
     with pytest.raises(TranscriptUnavailable, match="oversized record"):
         read_snapshot(path, reader="omp")
+
+
+@pytest.mark.parametrize("kind", ["message", "metadata", "identical"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_omp_duplicate_entry_ids_are_not_branch_aliases(
+    tmp_path: Path, kind: str, explicit: bool
+) -> None:
+    root = user_entry("root", None, "Check the settings.")
+    leaf = assistant_entry("leaf", "root", "Settings changed.")
+    duplicate = {
+        "message": assistant_entry("leaf", "root", "Settings restored."),
+        "metadata": {"type": "label", "id": "leaf", "parentId": "root", "targetId": "root"},
+        "identical": leaf,
+    }[kind]
+    path = write_omp_session(tmp_path / "duplicate.jsonl", [root, leaf])
+    leaf_id = "leaf" if explicit else None
+    checkpoint: dict[str, str] = {}
+    _, offset = read_snapshot(path, reader="omp", leaf_id=leaf_id, checkpoint=checkpoint)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(duplicate) + "\n")
+    for read in (
+        lambda: read_snapshot(path, reader="omp", leaf_id=leaf_id),
+        lambda: read_since_snapshot(
+            path,
+            offset,
+            reader="omp",
+            leaf_id=leaf_id,
+            expected_checkpoint=checkpoint,
+            adopt_advanced_leaf=True,
+        ),
+        lambda: last_assistant_message(path, reader="omp", leaf_id=leaf_id),
+    ):
+        with pytest.raises(TranscriptFormatError, match="Duplicate omp entry id") as exc:
+            read()
+        assert exc.value.diagnostics["byte_offset"] == offset
+        assert exc.value.diagnostics["line_number"] == 5
+
+
+def test_omp_same_text_and_nested_message_ids_do_not_alias_branch_entries(tmp_path: Path) -> None:
+    first = user_entry("first", None, "Same text")
+    second = user_entry("second", "first", "Same text")
+    first["message"]["id"] = second["message"]["id"] = "inner"
+    path = write_omp_session(
+        tmp_path / "distinct.jsonl",
+        [
+            first,
+            {"type": "unknown", "id": None},
+            {"type": "unknown", "id": ["first"]},
+            {"type": "unknown"},
+            second,
+        ],
+        session_id="first",  # Header identity is not a message/branch ID.
+    )
+    rendered, cursor = read_snapshot(path, reader="omp")
+    assert rendered.count("Same text") == 2
+    assert cursor == path.stat().st_size
+
+
+def test_omp_duplicate_ancestor_on_abandoned_branch_is_rejected(tmp_path: Path) -> None:
+    path = write_omp_session(
+        tmp_path / "ancestor.jsonl",
+        [
+            user_entry("root", None, "Root"),
+            assistant_entry("leaf", "root", "Original"),
+            user_entry("other", None, "Other branch"),
+            user_entry("root", "other", "Conflicting branch identity"),
+        ],
+    )
+    with pytest.raises(TranscriptFormatError, match="Duplicate omp entry id 'root'") as exc:
+        read_snapshot(path, reader="omp", leaf_id="leaf")
+    assert exc.value.diagnostics["line_number"] == 6

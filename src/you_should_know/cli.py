@@ -17,6 +17,7 @@ from .state import Session, StaleNoteError, State, review_lock
 from .transcript import (
     TranscriptAmbiguousLeaf,
     TranscriptChanged,
+    TranscriptDuplicateEntry,
     TranscriptError,
     TranscriptFormatError,
     TranscriptUnavailable,
@@ -624,7 +625,11 @@ def check(
                         transcript_error_code.append(143)
             if isinstance(error, AssessmentError):
                 diagnostics.update(_assessment_diagnostics(response, evidence_transcript, detail))
-            if candidate and confirming and not transient:
+            if (
+                candidate
+                and (confirming or isinstance(error, TranscriptDuplicateEntry))
+                and not transient
+            ):
                 state.resolve_candidate(
                     candidate["id"], "withdrawn", f"Confirmation failed: {detail}", time.time()
                 )

@@ -1203,3 +1203,67 @@ def test_omp_ambiguous_oversized_record_does_not_restart_on_stale_leaf(
     code, out, err = omp_active(monkeypatch, capsys, data_dir, "ambiguous", "--cwd", str(tmp_path))
     assert code == 0, err
     assert len(json.loads(out)["notes"]) == 1
+
+
+@pytest.mark.parametrize("when", ["pending", "confirmation"])
+@pytest.mark.parametrize("replacement", ["message", "metadata"])
+def test_omp_duplicate_leaf_cannot_publish_stale_candidate(
+    tmp_path: Path, monkeypatch, capsys, when: str, replacement: str
+) -> None:
+    data_dir = tmp_path / "data"
+    path = settings_session(tmp_path / "duplicate.jsonl")
+    responder = stub_finding_then_confirm(settings_finding())
+    payload = {
+        "session_id": "duplicate",
+        "transcript_path": str(path),
+        "leaf_id": "e4",
+        "cwd": str(tmp_path),
+    }
+    duplicate = (
+        assistant_entry("e4", "e3", "I restored theme and font.")
+        if replacement == "message"
+        else {"type": "label", "id": "e4", "parentId": "e3", "targetId": "e3"}
+    )
+
+    def append_duplicate() -> None:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(duplicate) + "\n")
+
+    if when == "pending":
+        code, out, err = omp_event(
+            monkeypatch,
+            capsys,
+            data_dir,
+            {**payload, "hook_event_name": "PostToolUse", "tool_count": 6},
+            host_responder=responder,
+        )
+        assert code == 0, err
+        assert json.loads(out)["status"] == "pending"
+        append_duplicate()
+    requests: list[str] = []
+
+    def review(request: dict) -> dict:
+        requests.append(request["kind"])
+        if when == "confirmation" and request["kind"] == "confirmation":
+            append_duplicate()
+        return responder(request)
+
+    code, out, err = omp_event(
+        monkeypatch,
+        capsys,
+        data_dir,
+        {**payload, "hook_event_name": "Stop"},
+        host_responder=review,
+    )
+    result = json.loads(out)
+    assert code == 65, (result, err)
+    assert result["status"] == "transcript_unavailable"
+    assert "Duplicate omp entry id" in result["reason"]
+    assert result.get("note") is None
+    assert requests == ([] if when == "pending" else ["finding", "confirmation"])
+    state = State(data_dir)
+    try:
+        assert [c["status"] for c in state.candidates(all_candidates=True)] == ["withdrawn"]
+        assert state.notes(all_notes=True) == []
+    finally:
+        state.close()
