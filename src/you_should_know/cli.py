@@ -369,7 +369,7 @@ def check(
             if not candidate:
                 if not budget():
                     return outcome("skipped", "budget exhausted")
-                previous, known_topics = state.previous(), state.known_topics()
+                previous, known_topics = state.previous_for_prompt(), state.known_topics()
                 prompt, evidence_transcript = prepare_prompt(
                     transcript,
                     previous,

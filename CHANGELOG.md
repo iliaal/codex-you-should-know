@@ -119,6 +119,13 @@
 
 ### Changed
 
+- Initial Codex and `omp` review prompts read only the topic, summary and
+  status of the latest 40 notes, without loading their detailed explanations
+  or evidence. In a synthetic local check with 40 detailed saved notes, eight
+  tool results and a stub reviewer, peak traced Python allocation fell from
+  869,630 to 756,367 bytes (13%, Linux x86-64 AMD EPYC 9V74, Python 3.12).
+  Empty history is unchanged; no reliable time gain. Prompts, note details
+  and storage are unchanged.
 - Under `omp`, run reviews in-process via `ctx.runEphemeralTurn` on the active
   session model (billed to the session provider, reading `ctx.models.current()`
   on each attempt) over a streaming stdin/stdout line channel instead of

@@ -396,6 +396,13 @@ class State:
         ).fetchall()
         return [self._decode(row) for row in rows]
 
+    def previous_for_prompt(self) -> list[dict[str, Any]]:
+        # The review prompt uses only these fields, not stored explanations or evidence.
+        rows = self.connection.execute(
+            "SELECT topic, summary, status FROM notes ORDER BY created_at DESC LIMIT 40"
+        )
+        return [dict(row) for row in rows]
+
     def known_topics(self) -> list[str]:
         rows = self.connection.execute(
             "SELECT topic FROM notes WHERE status IN ('known', 'dismissed') "
