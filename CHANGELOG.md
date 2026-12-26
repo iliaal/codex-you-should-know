@@ -68,6 +68,16 @@
 
 ### Performance
 
+- When a byte-budgeted initial or confirmation prompt needs clipping, reuse
+  fully retained, marker-free source frames directly and stop budgeting older
+  activity once the remaining character budget is exhausted. On local
+  synthetic Japanese warehouse-log reviews with a stub reviewer and
+  `max_context_chars=200000`, 400, 1,000 and 2,000 tool results took
+  21.89 instead of 29.94 ms, 47.97 instead of 78.48 ms, and 59.11 instead
+  of 120.75 ms respectively (21 alternating pairs, Linux x86-64 AMD EPYC
+  9V74, Python 3.12; reviewer inference excluded). ASCII and shorter
+  non-clipping controls showed no reliable improvement. Prompts, evidence
+  frames and clipping boundaries are unchanged.
 - When the full initial review prompt exceeds its UTF-8 byte budget with
   previous notes, remove the oldest note summaries by their encoded byte
   lengths instead of rebuilding the conversation prompt for each removal.
@@ -123,9 +133,6 @@
   of 1,000 checks, Linux x86-64 AMD EPYC 9V74, Python 3.12). Full prompt-hook
   elapsed time and short, one-label and no-label controls showed no reliable
   gain. Choice detection is unchanged.
-
-### Changed
-
 - Initial Codex and `omp` review prompts read only the topic, summary and
   status of the latest 40 notes, without loading their detailed explanations
   or evidence. In a synthetic local check with 40 detailed saved notes, eight
@@ -133,6 +140,9 @@
   869,630 to 756,367 bytes (13%, Linux x86-64 AMD EPYC 9V74, Python 3.12).
   Empty history is unchanged; no reliable time gain. Prompts, note details
   and storage are unchanged.
+
+### Changed
+
 - Under `omp`, run reviews in-process via `ctx.runEphemeralTurn` on the active
   session model (billed to the session provider, reading `ctx.models.current()`
   on each attempt) over a streaming stdin/stdout line channel instead of
