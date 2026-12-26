@@ -94,6 +94,10 @@ class TranscriptFormatError(TranscriptError):
     """The transcript file is malformed or is not a supported session format."""
 
 
+class TranscriptDuplicateEntry(TranscriptFormatError):
+    """Two physical omp records claim the same branch identity."""
+
+
 class TranscriptChanged(TranscriptError):
     """A saved cursor no longer identifies the reviewed transcript prefix."""
 
@@ -809,6 +813,11 @@ def _omp_parse_stream(
     for row, start, end, line_number, line_prefix in body:
         entry_id = row.get("id")
         if isinstance(entry_id, str) and entry_id:
+            # A checkpoint identifies a physical entry by ID. Overwriting an
+            # earlier record makes that checkpoint appear to match a new leaf.
+            if entry_id in entries_by_id:
+                location.update(byte_offset=start, line_number=line_number, line_prefix=line_prefix)
+                raise TranscriptDuplicateEntry(f"Duplicate omp entry id {entry_id!r}")
             entry = _OmpEntry(row, entry_id, start, end, line_number, line_prefix)
             all_entries.append(entry)
             entries_by_id[entry_id] = entry
