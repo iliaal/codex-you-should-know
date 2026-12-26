@@ -1101,3 +1101,105 @@ def test_omp_confirmation_with_oversized_new_output_withdraws_candidate(
     result = json.loads(out)
     assert result["status"] == "withdrawn" and "Oversized omp record" in result["reason"]
     assert result.get("note") is None
+
+
+@pytest.mark.parametrize("kind", ["tool", "assistant"])
+@pytest.mark.parametrize("pointer", [False, True])
+def test_omp_ambiguous_oversized_record_does_not_restart_on_stale_leaf(
+    tmp_path: Path, monkeypatch, capsys, kind: str, pointer: bool
+) -> None:
+    data_dir = tmp_path / "data"
+    path = settings_session(tmp_path / "ambiguous.jsonl")
+    finding = settings_finding()
+    responder = stub_finding_then_confirm(finding)
+    payload = {
+        "session_id": "ambiguous",
+        "transcript_path": str(path),
+        "leaf_id": "e4",
+        "cwd": str(tmp_path),
+    }
+    code, out, err = omp_event(
+        monkeypatch,
+        capsys,
+        data_dir,
+        {**payload, "hook_event_name": "PostToolUse", "tool_count": 6},
+        host_responder=responder,
+    )
+    assert code == 0, err
+    pending = json.loads(out)
+    assert pending["status"] == "pending"
+
+    text = "Report row\n" * 110_000
+    row = (
+        tool_result_entry("large", "e4", "tc", text)
+        if kind == "tool"
+        else assistant_entry("large", "e4", text)
+    )
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+        if pointer:
+            handle.write(
+                json.dumps(
+                    {"type": "label", "id": "marker", "parentId": "e4", "activeLeafId": "large"}
+                )
+                + "\n"
+            )
+    requests: list[str] = []
+
+    def review(request: dict) -> dict:
+        requests.append(request["kind"])
+        return responder(request)
+
+    code, out, err = omp_event(
+        monkeypatch,
+        capsys,
+        data_dir,
+        {**payload, "hook_event_name": "Stop"},
+        host_responder=review,
+    )
+    assert code == 0, err
+    result = json.loads(out)
+    assert result["status"] == "withdrawn", (result, requests)
+    assert result["candidate_id"] == pending["candidate_id"]
+    assert "Oversized omp record" in result["reason"]
+    assert result.get("note") is None
+    assert requests == []
+    state = State(data_dir)
+    try:
+        assert [c["status"] for c in state.candidates(all_candidates=True)] == ["withdrawn"]
+        assert state.notes(all_notes=True) == []
+    finally:
+        state.close()
+    code, out, err = omp_active(monkeypatch, capsys, data_dir, "ambiguous", "--cwd", str(tmp_path))
+    assert code == 0, err
+    assert json.loads(out) == {"notes": [], "notices": []}
+
+    # A later parsed selection of the intact branch, or a genuinely new
+    # parsed descendant, must still permit a fresh review and publication.
+    with path.open("a", encoding="utf-8") as handle:
+        if pointer:
+            handle.write(
+                json.dumps(
+                    {"type": "label", "id": "restored", "parentId": "e4", "activeLeafId": "e4"}
+                )
+                + "\n"
+            )
+            selected = "e4"
+        else:
+            handle.write(
+                json.dumps(assistant_entry("e5", "e4", "The settings update is complete.")) + "\n"
+            )
+            selected = "e5"
+    code, out, err = omp_event(
+        monkeypatch,
+        capsys,
+        data_dir,
+        {**payload, "hook_event_name": "Stop", "leaf_id": selected},
+        host_responder=review,
+    )
+    assert code == 0, err
+    assert json.loads(out)["status"] == "finding"
+    assert len(requests) == 2 and requests[-1] == "confirmation"
+    code, out, err = omp_active(monkeypatch, capsys, data_dir, "ambiguous", "--cwd", str(tmp_path))
+    assert code == 0, err
+    assert len(json.loads(out)["notes"]) == 1

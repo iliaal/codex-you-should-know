@@ -15,6 +15,7 @@ from .config import Config, ConfigError, data_directory, load_config
 from .host import noninteractive_host
 from .state import Session, StaleNoteError, State, review_lock
 from .transcript import (
+    TranscriptAmbiguousLeaf,
     TranscriptChanged,
     TranscriptError,
     TranscriptFormatError,
@@ -354,6 +355,11 @@ def check(
                         candidate["checkpoint"],
                         adopt_advanced_leaf=(reader == "omp"),
                     )
+                except TranscriptAmbiguousLeaf:
+                    # The full snapshot still used the supplied leaf. Its newer
+                    # cursor includes the ambiguous record, so reusing it here
+                    # would conceal that record from a restarted confirmation.
+                    raise
                 except TranscriptChanged as error:
                     state.resolve_candidate(candidate["id"], "withdrawn", str(error), time.time())
                     state.finish(session_id, time.time(), "")

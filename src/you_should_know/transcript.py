@@ -98,6 +98,10 @@ class TranscriptChanged(TranscriptError):
     """A saved cursor no longer identifies the reviewed transcript prefix."""
 
 
+class TranscriptAmbiguousLeaf(TranscriptChanged):
+    """New omitted records prevent a safe active-leaf selection."""
+
+
 class _OmpEntry(NamedTuple):
     row: dict[str, Any]
     entry_id: str
@@ -642,7 +646,9 @@ def _omp_resolve_physical_leaf(
     ):
         location.update(last_oversized)
         if since is not None:
-            raise TranscriptChanged("Oversized omp record after reviewed leaf; review restarted")
+            raise TranscriptAmbiguousLeaf(
+                "Oversized omp record after reviewed leaf; review withdrawn"
+            )
         raise TranscriptUnavailable("Cannot resolve omp leaf after an oversized record")
     if not all_entries:
         return None
@@ -662,8 +668,8 @@ def _omp_resolve_physical_leaf(
             # fallback cannot establish the selected branch in that case.
             location.update(last_oversized)
             if since is not None:
-                raise TranscriptChanged(
-                    "Oversized omp record obscures active leaf; review restarted"
+                raise TranscriptAmbiguousLeaf(
+                    "Oversized omp record obscures active leaf; review withdrawn"
                 )
             raise TranscriptUnavailable("Cannot resolve omp active leaf after an oversized record")
         for entry in reversed(all_entries):
