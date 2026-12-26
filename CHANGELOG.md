@@ -32,6 +32,9 @@
 - `ysk on` and `ysk on project` report when the other mute still blocks
   reviews in this session, instead of claiming reviews are enabled.
 
+- Findings in colored tool output, such as a red `FAILED` line, reach you
+  instead of failing the check: terminal escape sequences and stray control bytes
+  are removed from the conversation before review, so quotes can match it.
 - Bare answers such as `3` reach the assistant when its choices are headings or
   labels (`### Option 1`, `**A:** Keep`) or its closing question ends in a quote
   or parenthesis, instead of dismissing the note.
