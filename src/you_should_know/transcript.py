@@ -110,7 +110,6 @@ class _OmpEntry(NamedTuple):
     row: dict[str, Any]
     entry_id: str
     start: int
-    end: int
     line_number: int
     line_prefix: bytes | str | None
 
@@ -740,7 +739,11 @@ def _omp_parse_stream(
         import hashlib
 
         digest = hashlib.sha256()
-    raw_rows: list[tuple[dict[str, Any], int, int, int, bytes | str | None]] = []
+    header_rows: list[tuple[dict[str, Any], int, int, bytes | str | None]] = []
+    header_count = 1
+    all_entries: list[_OmpEntry] = []
+    entries_by_id: dict[str, _OmpEntry] = {}
+    duplicate: _OmpEntry | None = None
     incomplete_tail = False
     last_oversized: dict[str, Any] | None = None
     try:
@@ -757,32 +760,50 @@ def _omp_parse_stream(
                 else:
                     last_oversized = location.copy()
                 continue
-            raw_rows.append(
-                (
-                    row,
-                    location["byte_offset"],
-                    stream.tell(),
-                    location["line_number"],
-                    location["line_prefix"],
-                )
-            )
+            start = location["byte_offset"]
+            line_number = location["line_number"]
+            line_prefix = location["line_prefix"]
+            if len(header_rows) < header_count:
+                header_rows.append((row, start, line_number, line_prefix))
+                if len(header_rows) == 1 and row.get("type") == "title":
+                    header_count = 2
+                continue
+            entry_id = row.get("id")
+            if isinstance(entry_id, str) and entry_id:
+                # Known invisible entries still participate in physical leaf
+                # selection and parent/reset validation. Their other payload
+                # fields are never inspected by the visible frame reader.
+                kind = row.get("type")
+                if isinstance(kind, str) and kind in _OMP_SKIP_TYPES:
+                    row = {
+                        key: row[key] for key in ("type", "parentId", "activeLeafId") if key in row
+                    }
+                entry = _OmpEntry(row, entry_id, start, line_number, line_prefix)
+                if entry_id in entries_by_id:
+                    # Defer the first duplicate until the JSONL reader has
+                    # finished and the header has been validated, as before.
+                    if duplicate is None:
+                        duplicate = entry
+                    continue
+                all_entries.append(entry)
+                entries_by_id[entry_id] = entry
     except TranscriptError as error:
         if isinstance(error, (TranscriptChanged, TranscriptUnavailable, TranscriptFormatError)):
             raise
         raise TranscriptFormatError(str(error), diagnostics=error.diagnostics) from error
-    if not raw_rows:
+    if not header_rows:
         raise TranscriptFormatError(
             "Empty or unsupported transcript; expected an omp JSONL session"
         )
-    first_row, first_start, _, first_line, first_prefix = raw_rows[0]
+    first_row, first_start, first_line, first_prefix = header_rows[0]
     first_type = first_row.get("type")
     if first_type == "title":
-        if len(raw_rows) < 2:
+        if len(header_rows) < 2:
             location["byte_offset"] = first_start
             location["line_number"] = first_line
             location["line_prefix"] = first_prefix
             raise TranscriptFormatError("Omp session is missing its header after title slot")
-        header_row, header_start, _, header_line, header_prefix = raw_rows[1]
+        header_row, header_start, header_line, header_prefix = header_rows[1]
         if header_row.get("type") != "session":
             location["byte_offset"] = header_start
             location["line_number"] = header_line
@@ -794,7 +815,6 @@ def _omp_parse_stream(
             location["line_number"] = header_line
             location["line_prefix"] = header_prefix
             raise TranscriptFormatError("Omp session header is missing its id")
-        body = raw_rows[2:]
     elif first_type == "session":
         header_id = first_row.get("id")
         if not isinstance(header_id, str) or not header_id:
@@ -802,25 +822,18 @@ def _omp_parse_stream(
             location["line_number"] = first_line
             location["line_prefix"] = first_prefix
             raise TranscriptFormatError("Omp session header is missing its id")
-        body = raw_rows[1:]
     else:
         location["byte_offset"] = first_start
         location["line_number"] = first_line
         location["line_prefix"] = first_prefix
         raise TranscriptFormatError("Unsupported transcript format; expected an omp JSONL session")
-    all_entries: list[_OmpEntry] = []
-    entries_by_id: dict[str, _OmpEntry] = {}
-    for row, start, end, line_number, line_prefix in body:
-        entry_id = row.get("id")
-        if isinstance(entry_id, str) and entry_id:
-            # A checkpoint identifies a physical entry by ID. Overwriting an
-            # earlier record makes that checkpoint appear to match a new leaf.
-            if entry_id in entries_by_id:
-                location.update(byte_offset=start, line_number=line_number, line_prefix=line_prefix)
-                raise TranscriptDuplicateEntry(f"Duplicate omp entry id {entry_id!r}")
-            entry = _OmpEntry(row, entry_id, start, end, line_number, line_prefix)
-            all_entries.append(entry)
-            entries_by_id[entry_id] = entry
+    if duplicate is not None:
+        location.update(
+            byte_offset=duplicate.start,
+            line_number=duplicate.line_number,
+            line_prefix=duplicate.line_prefix,
+        )
+        raise TranscriptDuplicateEntry(f"Duplicate omp entry id {duplicate.entry_id!r}")
     return all_entries, entries_by_id, incomplete_tail, last_oversized
 
 
