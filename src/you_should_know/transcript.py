@@ -103,7 +103,7 @@ class TranscriptChanged(TranscriptError):
 
 
 class TranscriptAmbiguousLeaf(TranscriptChanged):
-    """New omitted records prevent a safe active-leaf selection."""
+    """New records prevent safely continuing with the supplied active leaf."""
 
 
 class _OmpEntry(NamedTuple):
@@ -912,11 +912,26 @@ def _read_omp(
                         phys_leaf = _omp_resolve_physical_leaf(
                             all_entries, entries_by_id, last_oversized, location, since=offset
                         )
+                        # The physical record, not the selected entry, establishes
+                        # when a branch became active. Late off-branch usage may
+                        # name an older entry via activeLeafId.
+                        latest = all_entries[-1] if all_entries else None
+                        fresh_selection = latest is not None and latest.start >= offset
+                        if fresh_selection and latest is not None and "activeLeafId" in latest.row:
+                            selected = latest.row["activeLeafId"]
+                            if selected is not None and (
+                                not isinstance(selected, str) or selected not in entries_by_id
+                            ):
+                                raise TranscriptAmbiguousLeaf(
+                                    "Cannot resolve new omp active leaf; review withdrawn"
+                                )
                         if phys_leaf is None:
+                            if fresh_selection:
+                                raise TranscriptAmbiguousLeaf(
+                                    "Omp active branch cleared; review withdrawn"
+                                )
                             raise TranscriptChanged("Transcript branch cleared; review restarted")
-                        if phys_leaf != base_leaf and entries_by_id[phys_leaf].start >= max(
-                            offset, entries_by_id[base_leaf].end
-                        ):
+                        if phys_leaf != base_leaf and fresh_selection:
                             phys_chain, phys_boundary = _omp_walk_chain(
                                 entries_by_id, phys_leaf, location
                             )
@@ -924,8 +939,10 @@ def _read_omp(
                                 base_leaf != phys_boundary
                                 and not any(entry.entry_id == base_leaf for entry in phys_chain)
                             ):
-                                raise TranscriptChanged(
-                                    "Transcript branch or boundary changed; review restarted"
+                                # Restarting from the still-supplied older leaf
+                                # would hash the selection without reviewing it.
+                                raise TranscriptAmbiguousLeaf(
+                                    "Omp active branch or boundary changed; review withdrawn"
                                 )
                             target_leaf = phys_leaf
                             active_chain = phys_chain

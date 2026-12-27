@@ -959,3 +959,83 @@ def test_omp_duplicate_ancestor_on_abandoned_branch_is_rejected(tmp_path: Path) 
     with pytest.raises(TranscriptFormatError, match="Duplicate omp entry id 'root'") as exc:
         read_snapshot(path, reader="omp", leaf_id="leaf")
     assert exc.value.diagnostics["line_number"] == 6
+
+
+@pytest.mark.parametrize("include_title", [False, True])
+def test_omp_new_selection_can_adopt_preexisting_descendant(
+    tmp_path: Path, include_title: bool
+) -> None:
+    path = write_omp_session(
+        tmp_path / "old-descendant.jsonl",
+        [
+            user_entry("root", None, "Preserve existing settings."),
+            tool_result_entry("checked", "root", "tc", "Overwrote settings."),
+            assistant_entry("later", "checked", "Restored settings."),
+            user_entry("sibling", "root", "Unrelated branch."),
+        ],
+        include_title=include_title,
+    )
+    checkpoint: dict[str, str] = {}
+    _, cursor = read_snapshot(path, reader="omp", leaf_id="checked", checkpoint=checkpoint)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(
+                {
+                    "type": "model_usage",
+                    "id": "usage",
+                    "parentId": "sibling",
+                    "activeLeafId": "later",
+                }
+            )
+            + "\n"
+        )
+    adopted: dict[str, str] = {}
+    delta, end = read_since_snapshot(
+        path,
+        cursor,
+        reader="omp",
+        leaf_id="checked",
+        expected_checkpoint=checkpoint,
+        checkpoint=adopted,
+        adopt_advanced_leaf=True,
+    )
+    assert "Restored settings." in delta
+    assert "Unrelated branch." not in delta
+    assert adopted["leaf_id"] == "later"
+    assert end == path.stat().st_size
+
+
+@pytest.mark.parametrize("include_title", [False, True])
+@pytest.mark.parametrize("nested_pointer", [None, {"id": "sibling"}, ["sibling"]])
+def test_omp_late_off_branch_record_keeps_same_active_leaf(
+    tmp_path: Path, include_title: bool, nested_pointer: object
+) -> None:
+    path = write_omp_session(
+        tmp_path / "same-leaf.jsonl",
+        [
+            user_entry("root", None, "Preserve existing settings."),
+            tool_result_entry("checked", "root", "tc", "Wrote settings."),
+            user_entry("sibling", "root", "Abandoned branch."),
+        ],
+        include_title=include_title,
+    )
+    checkpoint: dict[str, str] = {}
+    _, cursor = read_snapshot(path, reader="omp", leaf_id="checked", checkpoint=checkpoint)
+    late = tool_result_entry("late-result", "sibling", "other-tc", "Other result.")
+    late["activeLeafId"] = "checked"
+    late["message"]["activeLeafId"] = nested_pointer
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(late) + "\n")
+    adopted: dict[str, str] = {}
+    delta, end = read_since_snapshot(
+        path,
+        cursor,
+        reader="omp",
+        leaf_id="checked",
+        expected_checkpoint=checkpoint,
+        checkpoint=adopted,
+        adopt_advanced_leaf=True,
+    )
+    assert delta == ""
+    assert adopted["leaf_id"] == "checked"
+    assert end == path.stat().st_size

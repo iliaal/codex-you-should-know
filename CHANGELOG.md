@@ -8,6 +8,12 @@
 
 ### Fixed
 
+- Withdraw an `omp` review if a newly appended entry selects a different
+  branch or clears the active leaf while the hook still names the old
+  branch. Late off-branch messages and usage records can select entries
+  that predate the checkpoint. Same-branch selections can advance the
+  review; invalid new pointers cannot publish against stale context.
+
 - Reject duplicate top-level `omp` branch entry IDs instead of letting a
   later physical record replace a reviewed leaf or ancestor. If a candidate
   is pending or being confirmed, withdraw it without publishing a stale note.
