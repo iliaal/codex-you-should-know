@@ -686,6 +686,17 @@ class State:
             self.connection.execute("BEGIN IMMEDIATE")
             yield
 
+    @contextlib.contextmanager
+    def report_snapshot(self) -> Generator[None]:
+        """Keep related report reads on one deferred SQLite snapshot."""
+        if self.connection.in_transaction:
+            # The caller owns this transaction; never commit or roll it back here.
+            yield
+            return
+        with self.connection:
+            self.connection.execute("BEGIN")
+            yield
+
     def save(
         self, session_id: str, finding: "Finding", now: float, notify: bool = False
     ) -> str | None:
@@ -1163,11 +1174,12 @@ class State:
     ) -> dict[str, Any]:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("History limit must be a positive integer")
-        if cwd is None:
-            return self._diagnostics(cwd, limit=limit, include_skipped=include_skipped)
+        with self.report_snapshot():
+            if cwd is None:
+                return self._diagnostics(cwd, limit=limit, include_skipped=include_skipped)
 
-        with self._cached_report_directories():
-            return self._diagnostics(cwd, limit=limit, include_skipped=include_skipped)
+            with self._cached_report_directories():
+                return self._diagnostics(cwd, limit=limit, include_skipped=include_skipped)
 
     def _diagnostics(self, cwd: str | None, *, limit: int, include_skipped: bool) -> dict[str, Any]:
         scope, params = self._cwd_filter(cwd)

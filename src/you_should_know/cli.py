@@ -1318,10 +1318,11 @@ def main(argv: list[str] | None = None) -> int:
             state.observe(args.session, False, cwd=str(Path.cwd()))
             output = check(state, config, args.session, args.transcript, "Stop", args.model, True)
         elif args.command == "notes":
-            output = {
-                "notes": state.notes(args.all, cwd=args.cwd),
-                "candidates": state.candidates(cwd=args.cwd, all_candidates=args.all),
-            }
+            with state.report_snapshot():
+                output = {
+                    "notes": state.notes(args.all, cwd=args.cwd),
+                    "candidates": state.candidates(cwd=args.cwd, all_candidates=args.all),
+                }
         elif args.command == "show":
             output = state.note(args.id)
         elif args.command in {"know", "dismiss"}:
@@ -1329,12 +1330,15 @@ def main(argv: list[str] | None = None) -> int:
             output = state.note(args.id)
         else:
             state.prune(config.retention_days, time.time())
-            output = {
-                "data_directory": str(directory),
-                "config": config._asdict(),
-                "sessions": state.status(cwd=args.cwd),
-                **state.diagnostics(cwd=args.cwd, limit=args.limit, include_skipped=args.skipped),
-            }
+            with state.report_snapshot():
+                output = {
+                    "data_directory": str(directory),
+                    "config": config._asdict(),
+                    "sessions": state.status(cwd=args.cwd),
+                    **state.diagnostics(
+                        cwd=args.cwd, limit=args.limit, include_skipped=args.skipped
+                    ),
+                }
         print(json.dumps(output, ensure_ascii=False, indent=None if is_hook else 2))
         return 1 if not is_hook and output.get("status") == "error" else 0
     except (OSError, ValueError, sqlite3.Error, ConfigError) as error:

@@ -8,6 +8,10 @@
 
 ### Fixed
 
+- Keep each `status` and `notes` report on one SQLite read snapshot.
+  A concurrent review could otherwise make totals disagree with recent
+  checks, or make a just-confirmed candidate disappear from both lists.
+
 - Withdraw an `omp` review if a newly appended entry selects a different
   branch or clears the active leaf while the hook still names the old
   branch. Late off-branch messages and usage records can select entries
