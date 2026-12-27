@@ -79,6 +79,16 @@
 
 ### Performance
 
+- Build the `omp` branch index while reading JSONL instead of retaining a
+  second full list of decoded rows. For known invisible metadata entries
+  (including compactions and model usage), retain branch identity, parent,
+  type and explicit active-leaf selection without holding unused payloads.
+  In a synthetic 6,000-record review transcript with 50 compaction summaries,
+  snapshot and last-assistant reads together used 10.89 instead of 16.44 MB
+  of peak traced Python allocations (34% less, Linux x86-64 AMD EPYC 9V74,
+  Python 3.12). Visible output, checkpoints and malformed-record diagnostics
+  are unchanged.
+
 - When a byte-budgeted initial or confirmation prompt needs clipping, reuse
   fully retained, marker-free source frames directly and stop budgeting older
   activity once the remaining character budget is exhausted. On local

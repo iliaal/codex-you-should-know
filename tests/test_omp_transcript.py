@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import stat
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -1039,3 +1040,127 @@ def test_omp_late_off_branch_record_keeps_same_active_leaf(
     assert delta == ""
     assert adopted["leaf_id"] == "checked"
     assert end == path.stat().st_size
+
+
+@pytest.mark.parametrize("title", [False, True])
+@pytest.mark.parametrize("bad_header", [False, True])
+@pytest.mark.parametrize("bad_tail", [False, True])
+@pytest.mark.parametrize("reader", ["snapshot", "assistant"])
+def test_omp_stream_index_preserves_error_precedence(
+    tmp_path: Path, title: bool, bad_header: bool, bad_tail: bool, reader: str
+) -> None:
+    root = user_entry("root", None, "Review this.")
+    duplicate = assistant_entry("root", None, "Duplicate.")
+    header = make_header("root")
+    if bad_header:
+        header["id"] = None
+    rows = [header, root, duplicate, duplicate]
+    raw = (make_title_slot() if title else "") + "".join(json.dumps(row) + "\n" for row in rows)
+    if bad_tail:
+        raw += "{invalid\n"
+    path = tmp_path / "session.jsonl"
+    path.write_text(raw, encoding="utf-8")
+    if bad_tail:
+        message = "Invalid JSONL"
+        expected_line = len(rows) + int(title) + 1
+    elif bad_header:
+        message = "Omp session header is missing its id"
+        expected_line = int(title) + 1
+    else:
+        message = "Duplicate omp entry id 'root'"
+        expected_line = int(title) + 3
+    with pytest.raises(TranscriptFormatError, match=message) as caught:
+        if reader == "snapshot":
+            read_snapshot(path, reader="omp")
+        else:
+            last_assistant_message(path, reader="omp")
+    lines = raw.encode().splitlines(keepends=True)
+    assert caught.value.diagnostics["line_number"] == expected_line
+    assert caught.value.diagnostics["byte_offset"] == sum(
+        len(line) for line in lines[: expected_line - 1]
+    )
+    assert caught.value.diagnostics["line_prefix"] == repr(lines[expected_line - 1][:200])
+
+
+@pytest.mark.parametrize("kind", ["model_usage", "compaction", "session_init", "custom"])
+def test_omp_invisible_payload_still_preserves_branch_and_checkpoint(
+    tmp_path: Path, kind: str
+) -> None:
+    root = user_entry("root", None, "Review this.")
+    leaf = assistant_entry("leaf", "root", "Reviewed.")
+    metadata = {
+        "type": kind,
+        "id": "meta",
+        "parentId": "root",
+        "activeLeafId": "leaf",
+        "summary": "invisible " * 100,
+        "data": {"nested": [None, {"message": {"content": 17}}]},
+    }
+    path = write_omp_session(tmp_path / "session.jsonl", [root, leaf, metadata])
+    checkpoint: dict[str, str] = {}
+    text, offset = read_snapshot(path, reader="omp", checkpoint=checkpoint)
+    assert "Reviewed." in text and "invisible" not in text
+    assert checkpoint["leaf_id"] == "leaf"
+    assert checkpoint["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert last_assistant_message(path, reader="omp") == "Reviewed."
+    # An invisible record can be an ancestor; its parent must not be discarded.
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(user_entry("next", "meta", "New branch.")) + "\n")
+    assert "New branch." in read_snapshot(path, reader="omp")[0]
+    with pytest.raises(TranscriptChanged):
+        read_since_snapshot(
+            path,
+            offset,
+            reader="omp",
+            expected_checkpoint=checkpoint,
+            leaf_id="leaf",
+            adopt_advanced_leaf=True,
+        )
+
+
+@pytest.mark.parametrize("parent", [None, "missing", 5, [None], {"id": None}])
+def test_omp_invisible_entry_parent_validation(tmp_path: Path, parent: object) -> None:
+    path = write_omp_session(
+        tmp_path / "session.jsonl",
+        [{"type": "compaction", "id": "meta", "parentId": parent, "summary": "ignored"}],
+    )
+    if parent is None:
+        assert read_snapshot(path, reader="omp")[0] == ""
+    else:
+        with pytest.raises(TranscriptFormatError, match="Missing ancestor|Invalid parentId"):
+            read_snapshot(path, reader="omp")
+
+
+def test_omp_skipped_summary_payload_does_not_accumulate(tmp_path: Path) -> None:
+    # Compaction summaries stay on disk for the producer; YSK never renders
+    # them, but must retain their branch identity and hash their full bytes.
+    entries = [user_entry("root", None, "Review this.")]
+    parent = "root"
+    for index in range(192):
+        entry_id = f"compact-{index}"
+        entries.append(
+            {
+                "type": "compaction",
+                "id": entry_id,
+                "parentId": parent,
+                "summary": f"Summary {index}: " + "Reviewed inventory. " * 1000,
+                "firstKeptEntryId": "root",
+                "tokensBefore": 160000,
+            }
+        )
+        parent = entry_id
+    entries.append(assistant_entry("leaf", parent, "Reviewed."))
+    path = write_omp_session(tmp_path / "compacted.jsonl", entries)
+    del entries
+    checkpoint: dict[str, str] = {}
+    tracemalloc.start()
+    try:
+        text, offset = read_snapshot(path, reader="omp", checkpoint=checkpoint)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert "Reviewed." in text and "Summary 0" not in text
+    assert checkpoint["leaf_id"] == "leaf"
+    assert offset == path.stat().st_size
+    assert checkpoint["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert peak < 3 * 1024 * 1024
