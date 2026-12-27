@@ -530,3 +530,75 @@ def test_excerpt_does_not_budget_older_activity_after_remaining_space_is_used():
     shown = assessment._excerpt(original, 100, tracked)
     assert shown == assessment._excerpt(original, 100, plan)
     assert not set(range(1, 20)).intersection(visited)
+
+
+@pytest.mark.parametrize("confirmation", [False, True])
+def test_rejected_exact_quote_in_repetitive_log_has_no_text_difference(confirmation):
+    quote = "2026-12-27 status=ready count=1"
+    repeated = "2026-12-27 status=ready count=0\n" * 800
+    transcript = "\n\n".join(
+        [
+            frame("tool result: id=1", repeated),
+            frame("user", repeated + quote + "\n" + repeated),
+            frame("assistant", quote),
+        ]
+    )
+    if confirmation:
+        response = {"confirmed": True, "reason": "Unresolved", "evidence": [quote]}
+        parse = assessment.parse_confirmation
+    else:
+        response = finding_response([quote])
+        parse = assessment.parse_finding
+
+    with pytest.raises(assessment.AssessmentError, match="tool-result block") as rejected:
+        parse(response, transcript)
+    details = assessment.evidence_diagnostics(response, transcript, str(rejected.value))
+    assert details is not None
+    diagnostic = details["quotes"][0]
+    assert diagnostic["exact_sources"] == ["user", "assistant"]
+    assert diagnostic["nearest"] == {
+        "text": quote,
+        "source": "user",
+        "ratio": 1.0,
+        "differences": [],
+        "omitted_differences": 0,
+    }
+    # Accurate diagnostics must not change source validation.
+    with pytest.raises(assessment.AssessmentError, match="tool-result block"):
+        parse(response, transcript)
+
+
+def test_rejected_exact_diagnostics_do_not_build_approximate_indexes(monkeypatch):
+    quote = "inventory ready"
+    clipped = "status=" * 72
+    transcript = frame("user", quote + "\n" + clipped[:500])
+    response = finding_response([quote, clipped, quote, None])
+
+    def unexpected_matcher(*args, **kwargs):
+        raise AssertionError("Exact displayed quotes need no approximate indexes")
+
+    monkeypatch.setattr(assessment, "SequenceMatcher", unexpected_matcher)
+    details = assessment.evidence_diagnostics(response, transcript, "invalid evidence")
+    assert details is not None
+    first, long, duplicate, invalid = details["quotes"]
+    assert first["nearest"]["ratio"] == long["nearest"]["ratio"] == 1.0
+    assert first["nearest"]["differences"] == long["nearest"]["differences"] == []
+    assert first == duplicate
+    assert first["nearest"] is not duplicate["nearest"]
+    assert long["truncated"] and long["exact_sources"] == []
+    assert invalid["nearest"] is None
+
+
+@pytest.mark.parametrize("boundary", ["frame", "truncation"])
+def test_rejected_diagnostics_do_not_treat_gap_as_exact_match(boundary):
+    if boundary == "frame":
+        transcript = frame("tool result: id=1", "before") + "\n\n" + frame("user", "after")
+    else:
+        transcript = frame("tool result: id=1", "before" + assessment._TRUNCATED + "after")
+    response = finding_response(["beforeafter"])
+    with pytest.raises(assessment.AssessmentError) as rejected:
+        assessment.parse_finding(response, transcript)
+    details = assessment.evidence_diagnostics(response, transcript, str(rejected.value))
+    assert details is not None
+    assert details["quotes"][0]["exact_sources"] == []
+    assert details["quotes"][0]["nearest"]["ratio"] < 1.0

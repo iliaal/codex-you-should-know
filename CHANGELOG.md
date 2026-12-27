@@ -47,6 +47,11 @@
 - `ysk on` and `ysk on project` report when the other mute still blocks
   reviews in this session, instead of claiming reviews are enabled.
 
+- Rejected-evidence diagnostics prefer an exact occurrence of the displayed
+  quote before searching for approximate anchors. A quote rejected for its
+  source no longer appears to have changed text in repetitive logs; evidence
+  validation and rejection reasons are unchanged.
+
 - Findings in colored tool output, such as a red `FAILED` line, reach you
   instead of failing the check: terminal escape sequences and stray control bytes
   are removed from the conversation before review, so quotes can match it.
