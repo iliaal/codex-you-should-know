@@ -1267,3 +1267,111 @@ def test_omp_duplicate_leaf_cannot_publish_stale_candidate(
         assert state.notes(all_notes=True) == []
     finally:
         state.close()
+
+
+@pytest.mark.parametrize("when", ["pending", "confirmation"])
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "older-sibling",
+        "older-message",
+        "ancestor",
+        "clear",
+        "missing",
+        "wrong-type",
+        "list",
+        "number",
+        "empty",
+        "new-sibling",
+        "reset",
+    ],
+)
+def test_omp_new_branch_selection_with_stale_hook_leaf_withdraws(
+    tmp_path: Path, monkeypatch, capsys, when: str, selection: str
+) -> None:
+    data_dir = tmp_path / "data"
+    path = settings_session(tmp_path / "selection.jsonl")
+    # A preexisting sibling is safe to ignore when the hook explicitly names e4.
+    # Late model usage (off-branch metadata) can persist a different active leaf.
+    if selection in {"older-sibling", "older-message", "ancestor", "new-sibling", "reset"}:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(user_entry("older", "e1", "Other branch was selected.")) + "\n")
+    responder = stub_finding_then_confirm(settings_finding())
+    payload = {
+        "session_id": "selection",
+        "transcript_path": str(path),
+        "leaf_id": "e4",
+        "cwd": str(tmp_path),
+    }
+
+    def append_selection() -> None:
+        if selection == "new-sibling":
+            row = user_entry("new", "e1", "Switched to a new branch.")
+        elif selection == "reset":
+            row = {"type": "reset_boundary", "id": "new", "parentId": "e4"}
+        elif selection == "older-message":
+            row = tool_result_entry("late-result", "e4", "late-tc", "Old branch result.")
+            row["activeLeafId"] = "older"
+        else:
+            active = {
+                "older-sibling": "older",
+                "ancestor": "e1",
+                "clear": None,
+                "missing": "missing",
+                "wrong-type": {"id": "older"},
+                "list": ["older"],
+                "number": 123,
+                "empty": "",
+            }[selection]
+            row = {
+                "type": "model_usage",
+                "id": "late-usage",
+                "parentId": "e4",
+                "activeLeafId": active,
+                "timestamp": "2026-12-20T00:00:04.000Z",
+                "model": "synthetic-model",
+                "provider": "synthetic-provider",
+                "api": "openai-responses",
+                "purpose": "review",
+                "usage": {"input": 10, "output": 2},
+            }
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+
+    if when == "pending":
+        code, out, err = omp_event(
+            monkeypatch,
+            capsys,
+            data_dir,
+            {**payload, "hook_event_name": "PostToolUse", "tool_count": 6},
+            host_responder=responder,
+        )
+        assert code == 0, err
+        assert json.loads(out)["status"] == "pending"
+        append_selection()
+    requests: list[str] = []
+
+    def review(request: dict) -> dict:
+        requests.append(request["kind"])
+        if when == "confirmation" and request["kind"] == "confirmation":
+            append_selection()
+        return responder(request)
+
+    code, out, err = omp_event(
+        monkeypatch,
+        capsys,
+        data_dir,
+        {**payload, "hook_event_name": "Stop"},
+        host_responder=review,
+    )
+    result = json.loads(out)
+    assert code == 0, (result, err)
+    assert result["status"] == "withdrawn", (result, requests)
+    assert result.get("note") is None
+    assert requests == ([] if when == "pending" else ["finding", "confirmation"])
+    state = State(data_dir)
+    try:
+        assert [c["status"] for c in state.candidates(all_candidates=True)] == ["withdrawn"]
+        assert state.notes(all_notes=True) == []
+    finally:
+        state.close()
