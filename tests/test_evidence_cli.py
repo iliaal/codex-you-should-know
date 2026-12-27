@@ -319,3 +319,57 @@ def test_check_persists_rejected_quotes_and_nearest_span(state, tmp_path, monkey
     notification = cli.hook_result(result)["systemMessage"]
     assert "Your command failed." not in notification
     assert "Unresolved" not in notification
+
+
+@pytest.mark.parametrize("phase", ["review", "confirmation"])
+def test_check_persists_exact_match_when_source_is_rejected(state, tmp_path, monkeypatch, phase):
+    path = tmp_path / "rollout.jsonl"
+    quote = "2026-12-27 status=ready count=1"
+    repeated = "2026-12-27 status=ready count=0\n" * 160
+    path.write_text(
+        json.dumps(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": repeated + quote + "\n" + repeated}],
+                },
+            }
+        )
+        + "\n"
+    )
+    append_result(path, "Build failed")
+    if phase == "confirmation":
+        state.observe("s", False)
+        checkpoint = {}
+        text, offset = read_snapshot(path, checkpoint=checkpoint)
+        state.candidate(
+            "s",
+            Finding("result failure", "Failure", "Failure", ["Build failed"]),
+            100,
+            text,
+            offset,
+            checkpoint=checkpoint,
+        )
+    response = (
+        finding_response(quote)
+        if phase == "review"
+        else {"confirmed": True, "reason": "Unresolved", "evidence": [quote]}
+    )
+    monkeypatch.setattr(backend, "review", lambda *a, **k: response)
+    result = cli.check(
+        state, Config()._replace(every_n_tools=1, max_checks_per_hour=1), "s", path, "PostToolUse"
+    )
+    assert result["status"] == "error"
+    assert "tool-result block" in result["reason"]
+    rejected = state.diagnostics()["recent_evidence_rejections"][0]
+    assert rejected["phase"] == phase
+    diagnostic = rejected["diagnostics"]["evidence_rejection"]["quotes"][0]
+    assert diagnostic["exact_sources"] == ["user"]
+    assert diagnostic["nearest"]["source"] == "user"
+    assert diagnostic["nearest"]["text"] == quote
+    assert diagnostic["nearest"]["ratio"] == 1.0
+    assert diagnostic["nearest"]["differences"] == []
+    assert state.notes() == []
+    assert state.pending_candidate("s") is None

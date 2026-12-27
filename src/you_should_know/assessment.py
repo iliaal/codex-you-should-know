@@ -114,18 +114,29 @@ def _escaped(text: str, maximum: int = 500) -> str:
 
 
 def _nearest_matches(quotes: list[str], blocks: list[tuple[str, str]]) -> dict[int, dict]:
+    pending = {index: quote for index, quote in enumerate(quotes) if quote}
+    exact: dict[int, dict] = {}
+    # The approximate anchor index can omit popular characters. An exact
+    # quote elsewhere in a repetitive block must win over an approximate
+    # window, even when validation rejected it for its source.
+    for index, quote in list(pending.items()):
+        for label, body in blocks:
+            if quote in body:
+                exact[index] = _describe_match(1.0, label, quote, None)
+                del pending[index]
+                break
+    if not pending:
+        return exact
+
     # Index each block once even when several rejected quotes need an anchor.
     # Keep just one full block index live, and preserve the first match on ties.
-    pending = {index: quote for index, quote in enumerate(quotes) if quote}
     best: dict[int, tuple[float, str, str, SequenceMatcher]] = {}
     anchor_matcher = SequenceMatcher()
     for label, body in blocks:
-        if not pending:
-            break
         if not body:
             continue
         anchor_matcher.set_seq2(body)
-        for index, quote in list(pending.items()):
+        for index, quote in pending.items():
             anchor_matcher.set_seq1(quote)
             anchor = anchor_matcher.find_longest_match()
             start = max(0, anchor.b - anchor.a)
@@ -134,18 +145,16 @@ def _nearest_matches(quotes: list[str], blocks: list[tuple[str, str]]) -> dict[i
             ratio = match.ratio()
             if index not in best or ratio > best[index][0]:
                 best[index] = ratio, label, text, match
-            if ratio == 1:
-                del pending[index]
-    return {
+    return exact | {
         index: _describe_match(ratio, label, text, match)
         for index, (ratio, label, text, match) in best.items()
     }
 
 
-def _describe_match(ratio: float, label: str, text: str, match: SequenceMatcher) -> dict:
+def _describe_match(ratio: float, label: str, text: str, match: SequenceMatcher | None) -> dict:
     differences = [
         {"operation": tag, "quote_span": [i1, i2], "match_span": [j1, j2]}
-        for tag, i1, i2, j1, j2 in match.get_opcodes()
+        for tag, i1, i2, j1, j2 in (match.get_opcodes() if match is not None else ())
         if tag != "equal"
     ]
     return {
@@ -197,7 +206,9 @@ def evidence_diagnostics(response: object, transcript: str, reason: str) -> dict
         "quotes": diagnostics,
         "quote_count": len(quotes),
         "omitted_quotes": max(0, len(quotes) - 8),
-        "nearest_method": "longest matching anchor, then same-length window per block",
+        "nearest_method": (
+            "exact first; otherwise longest matching anchor, then same-length window per block"
+        ),
     }
 
 
