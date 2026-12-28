@@ -112,7 +112,7 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
     process.wait()
 
 
-def _failure(error: object) -> BackendError:
+def _failure(error: object, *, complete: bool = True) -> BackendError:
     message = error.get("message", "") if isinstance(error, dict) else ""
     message = message.lower() if isinstance(message, str) else ""
     status = re.search(r"\b(?:http|status(?: code)?)\s*[:=]?\s*(401|429)\b", message)
@@ -173,9 +173,12 @@ def _failure(error: object) -> BackendError:
         ):
             details: dict[str, Any] = {"category": category}
             if category == "rate_limit":
+                # A deadline can cut the last digit off an unfinished stderr
+                # line. Only a real delimiter proves that a number ended.
+                end = r"(?=$|[\s;,])" if complete else r"(?=[\s;,])"
                 retry = re.search(
                     r"retrying sampling request \(\d+/\d+ in (\d+(?:\.\d+)?)s\)"
-                    r"|retry[-_ ]after[:= ]+(\d+(?:\.\d+)?)(?=$|[\s;,])",
+                    r"|retry[-_ ]after[:= ]+(\d+(?:\.\d+)?)" + end,
                     message,
                 )
                 if retry:
@@ -189,8 +192,10 @@ def _failure(error: object) -> BackendError:
     )
 
 
-def _stderr_failure(line: bytes) -> BackendError | None:
-    message = line.decode("utf-8", errors="replace").strip()
+def _stderr_failure(line: bytes, *, complete: bool = True) -> BackendError | None:
+    message = line.decode("utf-8", errors="replace").lstrip()
+    if complete:
+        message = message.rstrip()
     logged = re.match(
         r"^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?"
         r"(?:Z|[+-]\d{2}:\d{2})\s+)?(?:WARN|ERROR)\s+(codex_[\w:]+):\s+(.*)$",
@@ -209,7 +214,7 @@ def _stderr_failure(line: bytes) -> BackendError | None:
     )
     if not explicit_status and not structured_limit:
         return None
-    return _failure({"message": message})
+    return _failure({"message": message}, complete=complete)
 
 
 def _event(
@@ -313,7 +318,7 @@ def _run(command: list[str], prompt: bytes, workspace: Path, timeout: float) -> 
                 while selector.get_map():
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        failure = _stderr_failure(bytes(stderr_pending))
+                        failure = _stderr_failure(bytes(stderr_pending), complete=False)
                         if failure is not None:
                             raise failure
                         detail = f". {last_error}" if last_error else ""

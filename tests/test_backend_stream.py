@@ -16,10 +16,13 @@ def encoded(event):
 
 @pytest.fixture
 def run_stream(monkeypatch, tmp_path):
-    def run(stdout, width, *, stderr=b"", max_output=None):
+    def run(stdout, width, *, stderr=b"", max_output=None, deadline_after_stderr=False):
         streams = [io.BytesIO(), io.BytesIO()]
         chunks = deque((0, stdout[pos : pos + width]) for pos in range(0, len(stdout), width))
-        chunks.extend(((0, b""), (1, stderr), (1, b"")))
+        chunks.extend(((0, b""), (1, stderr)))
+        if not deadline_after_stderr:
+            chunks.append((1, b""))
+        now = 0.0
         registered = {}
         stopped = []
         seen = []
@@ -46,9 +49,12 @@ def run_stream(monkeypatch, tmp_path):
                 return [(registered[chunks[0][0]], 1)]
 
         def read(fd, size):
+            nonlocal now
             expected_fd, chunk = chunks.popleft()
             assert fd == expected_fd
             assert len(chunk) <= size
+            if deadline_after_stderr and not chunks:
+                now = 5.0
             return chunk
 
         def event(line, usage, diagnostics):
@@ -62,6 +68,8 @@ def run_stream(monkeypatch, tmp_path):
             patch.setattr(backend.os, "read", read)
             patch.setattr(backend, "_stop", lambda process: stopped.append(True))
             patch.setattr(backend, "_event", event)
+            if deadline_after_stderr:
+                patch.setattr(backend, "time", SimpleNamespace(monotonic=lambda: now))
             if max_output is not None:
                 patch.setattr(backend, "MAX_OUTPUT_BYTES", max_output)
             try:
@@ -145,6 +153,37 @@ def test_stdout_and_stderr_share_the_output_limit(run_stream, width):
     with pytest.raises(backend.BackendError, match="output limit") as caught:
         run_stream(stdout, width, stderr=b"warning!\n", max_output=len(stdout) + 8)
     assert caught.value.usage == usage
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected_at_deadline", "expected_at_eof"),
+    [
+        (b"Retry-After: 3", None, 3),
+        (b"Retry-After: 360", None, 360),
+        (b"Retry-After: 3.2", None, 3.2),
+        (b"Retry-After: 3.", None, None),
+        (b"Retry-After: 360 ", 360, 360),
+        (b"Retry-After: 360;", 360, 360),
+        (b"Retry-After: 360,", 360, 360),
+        (b"retrying sampling request (1/5 in 360s)", 360, 360),
+        (b"retrying sampling request (1/5 in 360s", None, None),
+        (b"Retry-After: 360\n", 360, 360),
+        (b"Retry-After: 360\r\n", 360, 360),
+    ],
+)
+def test_stderr_deadline_only_uses_a_delimited_retry_value(
+    run_stream, suffix, expected_at_deadline, expected_at_eof
+):
+    # stdout usage is already reported when a stalled producer reaches its
+    # deadline. The unread next byte could be another digit.
+    stderr = b"WARN codex_core::responses_retry: HTTP 429 Too Many Requests; " + suffix
+    for deadline, expected in [(False, expected_at_eof), (True, expected_at_deadline)]:
+        with pytest.raises(backend.BackendError, match="usage or rate limit") as caught:
+            run_stream(COMPLETED + b"\n", 31, stderr=stderr, deadline_after_stderr=deadline)
+        assert caught.value.diagnostics.get("retry_after_seconds") == expected
+        assert caught.value.diagnostics["category"] == "rate_limit"
+        assert caught.value.diagnostics["stage"] == "turn_completed"
+        assert caught.value.usage == {"input_tokens": 11, "output_tokens": 3}
 
 
 def test_many_stdout_events_in_one_read_keep_every_event(run_stream):
