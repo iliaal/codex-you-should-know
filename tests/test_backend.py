@@ -368,10 +368,12 @@ class BackendTests(unittest.TestCase):
                 )
                 started = time.monotonic()
                 with self.assertRaisesRegex(BackendError, "usage or rate limit") as raised:
-                    review("test", self.schema, timeout=0.5)
+                    review("test", self.schema, timeout=1 if finish == "stall" else 5)
                 if finish == "stall":
-                    self.assertGreaterEqual(time.monotonic() - started, 0.4)
-                self.assertEqual(raised.exception.diagnostics["retry_after_seconds"], 360)
+                    self.assertGreaterEqual(time.monotonic() - started, 0.9)
+                    self.assertNotIn("retry_after_seconds", raised.exception.diagnostics)
+                else:
+                    self.assertEqual(raised.exception.diagnostics["retry_after_seconds"], 360)
 
     def test_stderr_accepts_explicit_http_status_and_structured_retry_errors(self) -> None:
         for message in (

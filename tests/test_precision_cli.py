@@ -975,6 +975,33 @@ def test_reviewer_rate_limit_pauses_same_model_across_sessions_and_recovers(
     assert calls == ["limited", "other", "limited"]
 
 
+def test_incomplete_stderr_retry_delay_uses_normal_model_backoff(state, transcript, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cli.time, "time", lambda: now[0])
+    calls = []
+
+    def reviewer(*args, model, **kwargs):
+        calls.append(model)
+        if len(calls) == 1:
+            error = backend._stderr_failure(
+                b"WARN codex_core::responses_retry: HTTP 429; Retry-After: 3",
+                complete=False,
+            )
+            assert error is not None
+            raise error
+        return clear_response()
+
+    monkeypatch.setattr(backend, "review", reviewer)
+    assert cli.check(state, Config(), "one", transcript, "Stop", "limited")["status"] == "error"
+    assert state.reviewer_retry_at("limited") == 1300
+    now[0] = 1003.0
+    result = cli.check(state, Config(), "other", transcript, "Stop", "limited")
+    assert (result["status"], result["reason"]) == ("skipped", "reviewer rate limit backoff")
+    assert calls == ["limited"]
+    now[0] = 1300.0
+    assert cli.check(state, Config(), "other", transcript, "Stop", "limited")["status"] == "clear"
+
+
 @pytest.mark.parametrize("category", ["rate_limit", "timeout", "connection"])
 def test_transient_confirmation_failure_retains_candidate(
     state, transcript, finding, monkeypatch, category

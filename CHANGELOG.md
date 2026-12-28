@@ -51,6 +51,11 @@
 - `ysk on` and `ysk on project` report when the other mute still blocks
   reviews in this session, instead of claiming reviews are enabled.
 
+- When a reviewer reaches its deadline in the middle of a rate-limit stderr
+  line, do not treat an undelimited trailing `Retry-After` number as complete.
+  The rate limit is still reported and the normal fallback cooldown applies;
+  complete lines, EOF and explicitly delimited delays retain their handling.
+
 - Rejected-evidence diagnostics prefer an exact occurrence of the displayed
   quote before searching for approximate anchors. A quote rejected for its
   source no longer appears to have changed text in repetitive logs; evidence
