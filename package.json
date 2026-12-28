@@ -1,6 +1,6 @@
 {
   "name": "codex-you-should-know",
-  "version": "0.3.10",
+  "version": "0.4.0",
   "description": "Independent advisory checks for Codex and omp conversations.",
   "license": "MIT",
   "omp": {

@@ -1,10 +1,12 @@
 # Changelog
 
 ## [Unreleased]
+
+## [0.4.0] - 2026-12-28
+
 ### Added
 
-- Added an `oh-my-pi` (`omp`) extension (`omp/you-should-know.ts`), marketplace catalog (`.omp-plugin/marketplace.json`), and `package.json` manifest so you can run You Should Know in `omp` TUI sessions with an above-editor alert band, single-key actions (`1`/`2`/`0`), detail overlay, `/ysk` command, and ignore backoff while sharing topic memory and `config.toml` with Codex.
-- Added an `omp` JSONL session reader (branch-aware with `/clear` reset boundaries and checkpoint validation) and `omp` CLI subcommand (`omp event`, `omp active`, `omp act`) without changing existing Codex hooks, bundle contents, or state schema.
+- Added an `oh-my-pi` (`omp`) extension (`omp/you-should-know.ts`), so you can run You Should Know in `omp` TUI sessions with an alert band above the editor, single-key actions (`1`/`2`/`0`), a detail overlay and `/ysk`, sharing topic memory and `config.toml` with Codex. Reviews run in-process on the active session model and are billed to its provider: the Codex CLI is not needed and the `model` setting in `config.toml` is ignored. Each review sends the session context plus the review prompt, capped at 16 × `max_context_chars` bytes, without prompt-cache reuse. It comes with a marketplace catalog, a `package.json` manifest, an `omp` session reader and an `omp` CLI subcommand; existing Codex hooks, bundle contents and state schema are unchanged. To install, run `omp plugin marketplace add iliaal/codex-you-should-know` and `omp plugin install you-should-know@you-should-know`, then restart `omp`.
 
 ### Fixed
 
@@ -12,37 +14,11 @@
   A concurrent review could otherwise make totals disagree with recent
   checks, or make a just-confirmed candidate disappear from both lists.
 
-- Withdraw an `omp` review if a newly appended entry selects a different
-  branch or clears the active leaf while the hook still names the old
-  branch. Late off-branch messages and usage records can select entries
-  that predate the checkpoint. Same-branch selections can advance the
-  review; invalid new pointers cannot publish against stale context.
-
-- Reject duplicate top-level `omp` branch entry IDs instead of letting a
-  later physical record replace a reviewed leaf or ancestor. If a candidate
-  is pending or being confirmed, withdraw it without publishing a stale note.
-  Distinct entry IDs and nested message IDs retain their existing handling.
-
-- If a newly oversized `omp` record makes the active leaf ambiguous between
-  a pending review and confirmation, withdraw the candidate without restarting
-  against the stale leaf. A later valid branch selection can be reviewed.
-
-- `omp` transcript checkpoints include every complete physical record, even
-  oversized tool output on an abandoned branch. Reviews of a valid active
-  branch are no longer withdrawn solely because such a record was omitted
-  from the visible context. If an oversized record obscures the inferred
-  active leaf or arrives after the last identifiable entry during confirmation,
-  the review cannot proceed on an older branch.
-
 - A failed package rebuild restores the previous owned output. If restoration
   also fails, the previous package is kept in a separate recovery directory
   and its path is reported. If publishing succeeds but removing the backup
   or staging directory fails, the builder reports success and warns with the
   cleanup path instead of reporting a failed build.
-- `status` distinguishes new `omp` event sightings from Codex hooks, so
-  ordinary `omp` sessions no longer warn about a missing Codex display hook
-  or optional mute-prompt event. Existing unprefixed sightings remain visible.
-
 - On Linux, headless Codex detection skips command-line reads for non-Codex
   ancestors, so an unavailable or long wrapper argument list no longer hides
   an otherwise identifiable `codex exec` or `codex review` process. Native
@@ -78,17 +54,6 @@
 - Marking a queued note known or dismissed also removes its pending alert.
   The next notification hook remains read-only if there is nothing else to show.
 
-- The `omp` band and detail view measure text in terminal cells, so wide
-  characters and tabs no longer cut off part of a note, and graphemes stay
-  whole.
-- The `omp` active-note refresh reads without taking a writer reservation when
-  the session is unmuted and has no notifications it can currently drain,
-  including when queued notes are excluded by a branch's skip list or are
-  already resolved or missing. Another session holding a write reservation
-  no longer delays those refreshes. Matching mutes still refresh their
-  retention timestamp, and visible notes and plain notices still drain in a
-  write transaction. Skipped notes remain queued for later branch changes.
-
 - A verified development installation reports success even if removing the old
   backup fails, with a warning that identifies the leftover directory. Failed
   backup preparation retains its original error if cleanup also fails. Cleanup
@@ -106,16 +71,6 @@
   EPYC 9V74; excluding inference). Short and no-history controls showed
   no reliable CPU gain. Prompts, retained history and clipping
   boundaries are unchanged.
-
-- Build the `omp` branch index while reading JSONL instead of retaining a
-  second full list of decoded rows. For known invisible metadata entries
-  (including compactions and model usage), retain branch identity, parent,
-  type and explicit active-leaf selection without holding unused payloads.
-  In a synthetic 6,000-record review transcript with 50 compaction summaries,
-  snapshot and last-assistant reads together used 10.89 instead of 16.44 MB
-  of peak traced Python allocations (34% less, Linux x86-64 AMD EPYC 9V74,
-  Python 3.12). Visible output, checkpoints and malformed-record diagnostics
-  are unchanged.
 
 - When a byte-budgeted initial or confirmation prompt needs clipping, reuse
   fully retained, marker-free source frames directly and stop budgeting older
@@ -190,20 +145,7 @@
   Empty history is unchanged; no reliable time gain. Prompts, note details
   and storage are unchanged.
 
-### Changed
-
-- Under `omp`, run reviews in-process via `ctx.runEphemeralTurn` on the active
-  session model (billed to the session provider, reading `ctx.models.current()`
-  on each attempt) over a streaming stdin/stdout line channel instead of
-  spawning the Codex CLI. Never fall back to the Codex CLI on the `omp` path,
-  and treat `config.toml`'s `model` setting as Codex-only. Side turns send the
-  active session context plus the review prompt bounded to
-  `maxContextBytes = 16 * max_context_chars`, pass `tools: false` (which
-  disables prompt-cache reuse of the main turn), pass `onUsage` to suppress
-  session-file `model_usage` entries, and record status `unavailable` without
-  showing a banner or notification when `ctx.runEphemeralTurn`, an active
-  model, or `tools: false` is unavailable (inspect with `/ysk status`). Codex
-  hooks, `backend.py`, and manual CLI checks are unchanged.
+Exit Codex sessions using the plugin before updating. Start a new session afterward and review and trust any hooks marked modified in `/hooks`.
 
 ## [0.3.10] - 2026-12-17
 
@@ -528,7 +470,8 @@ Initial public version.
 - Added persistent notes, known and dismissed topic tracking, configurable review cadence, and manual checks through a bundled skill and CLI.
 - Named the review hooks in Codex's trust interface.
 
-[Unreleased]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.10...HEAD
+[Unreleased]: https://github.com/iliaal/codex-you-should-know/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.10...v0.4.0
 [0.3.10]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/iliaal/codex-you-should-know/compare/v0.3.7...v0.3.8
