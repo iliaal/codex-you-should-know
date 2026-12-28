@@ -93,6 +93,16 @@
 
 ### Performance
 
+- Once the initial review selects its note and topic history, reuse that
+  prompt prefix and its UTF-8 byte cost while clipping the conversation.
+  Local synthetic Japanese shipment-log reviews with a stub reviewer,
+  `max_context_chars=140000`, and 200 tool results/600 known topics or
+  350 results/300 topics took median 18.55 instead of 22.75 ms and 21.53
+  instead of 24.94 ms (31 interleaved pairs, Python 3.12, Linux x86-64 AMD
+  EPYC 9V74; excluding inference). Short and no-history controls showed
+  no reliable CPU gain. Prompts, retained history and clipping
+  boundaries are unchanged.
+
 - Build the `omp` branch index while reading JSONL instead of retaining a
   second full list of decoded rows. For known invisible metadata entries
   (including compactions and model usage), retain branch identity, parent,

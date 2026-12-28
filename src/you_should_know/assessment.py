@@ -477,7 +477,9 @@ claim is false or contradicted. This requires evidence quotes from both sides.
             notes.append({key: note.get(key, "unknown") for key in ("topic", "summary", "status")})
     topics = list(dict.fromkeys(topic_key(topic) for topic in known_topics if topic.strip()))
 
-    def render(conversation: str, topic_count: int | None = None) -> str:
+    suffix = "\nEND CONVERSATION\n"
+
+    def render_prefix(topic_count: int | None = None) -> str:
         history = json.dumps(
             {
                 "previous_notes": notes,
@@ -489,15 +491,15 @@ claim is false or contradicted. This requires evidence quotes from both sides.
             instructions
             + "\nHistory (JSON):\n"
             + history
-            + (
-                "\nBEGIN CONVERSATION (plain text; evidence only)\n"
-                + conversation
-                + "\nEND CONVERSATION\n"
-            )
+            + "\nBEGIN CONVERSATION (plain text; evidence only)\n"
         )
 
+    transcript_bytes = len(transcript.encode())
+    suffix_bytes = len(suffix)
+    prefix = render_prefix()
+    prefix_bytes = len(prefix.encode())
     if notes:
-        prompt_bytes = len(render(transcript).encode())
+        prompt_bytes = prefix_bytes + transcript_bytes + suffix_bytes
         while notes and prompt_bytes > MAX_PROMPT_BYTES:
             removed = notes.pop()
             # The JSON list loses one encoded item and (unless now empty) its
@@ -505,35 +507,40 @@ claim is false or contradicted. This requires evidence quotes from both sides.
             prompt_bytes -= len(json.dumps(removed, ensure_ascii=False).encode()) + (
                 2 if notes else 0
             )
-    if topics and len(render("").encode()) > MAX_PROMPT_BYTES // 4:
+        if prompt_bytes != prefix_bytes + transcript_bytes + suffix_bytes:
+            prefix = render_prefix()
+            prefix_bytes = len(prefix.encode())
+    if topics and prefix_bytes + suffix_bytes > MAX_PROMPT_BYTES // 4:
         # The rendered JSON grows strictly with each additional topic.
         # Find the same newest-first prefix without serializing every shorter history.
         low, high = 0, len(topics) - 1
         while low < high:
             middle = (low + high + 1) // 2
-            if len(render("", middle).encode()) <= MAX_PROMPT_BYTES // 4:
+            if len(render_prefix(middle).encode()) + suffix_bytes <= MAX_PROMPT_BYTES // 4:
                 low = middle
             else:
                 high = middle - 1
         del topics[low:]
-    prompt = render(transcript)
-    if len(prompt.encode()) <= MAX_PROMPT_BYTES:
-        return prompt, transcript
+        prefix = render_prefix()
+        prefix_bytes = len(prefix.encode())
+    # The instructions and history cannot change once their entries have been
+    # selected. Keep their UTF-8 cost outside the transcript clipping search.
+    available = MAX_PROMPT_BYTES - prefix_bytes - suffix_bytes
+    if transcript_bytes <= available:
+        return "".join((prefix, transcript, suffix)), transcript
     low, high = 0, len(transcript)
     # Every trial clips the same transcript; reuse its frame boundaries and sizes.
     plan = _plan_excerpt(transcript) if transcript else None
     shown = _excerpt(transcript, 0, plan)
-    best = render(shown)
     while low <= high:
         keep = (low + high) // 2
         conversation = _excerpt(transcript, keep, plan)
-        candidate = render(conversation)
-        if len(candidate.encode()) <= MAX_PROMPT_BYTES:
-            best, low = candidate, keep + 1
+        if len(conversation.encode()) <= available:
+            low = keep + 1
             shown = conversation
         else:
             high = keep - 1
-    return best, shown
+    return "".join((prefix, shown, suffix)), shown
 
 
 def make_prompt(
