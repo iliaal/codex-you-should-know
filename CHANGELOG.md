@@ -56,6 +56,10 @@
   source no longer appears to have changed text in repetitive logs; evidence
   validation and rejection reasons are unchanged.
 
+- A finding that awaits confirmation is kept when Codex reports a busy model, a
+  full context window, used-up credits or a spend cap. It was withdrawn before.
+- `status` names the cause of those Codex errors, and of a missing model,
+  instead of `unknown`.
 - Findings in colored tool output, such as a red `FAILED` line, reach you
   instead of failing the check: terminal escape sequences and stray control bytes
   are removed from the conversation before review, so quotes can match it.

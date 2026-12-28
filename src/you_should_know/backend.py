@@ -131,12 +131,21 @@ def _failure(error: object) -> BackendError:
                 "usage_limit",
                 "quota",
                 "too many requests",
+                "out of credits",
+                "spend cap",
+                "spend limit",
+                "to use codex with your chatgpt plan, upgrade",
             ),
-            "Codex usage or rate limit reached; wait for the limit to reset",
+            "Codex usage or rate limit reached; wait for a reset or check your plan and credits",
         ),
         (
             "model_unavailable",
-            ("model_not_found", "model is not supported", "model does not exist"),
+            (
+                "model_not_found",
+                "model is not supported",
+                "model does not exist",
+                "does not exist or you do not have access",
+            ),
             "Codex reviewer model is unavailable; choose an available model in settings",
         ),
         (
@@ -146,7 +155,7 @@ def _failure(error: object) -> BackendError:
         ),
         (
             "context_limit",
-            ("context_length_exceeded", "context length", "maximum context"),
+            ("context_length_exceeded", "context length", "maximum context", "context window"),
             "Codex review exceeds the model context limit; reduce max_context_chars",
         ),
         (
@@ -160,8 +169,13 @@ def _failure(error: object) -> BackendError:
                 "timed out",
                 "bad gateway",
                 "service unavailable",
+                "gateway timeout",
+                "at capacity",
+                "capacity is unavailable",
+                "flex capacity unavailable",
+                "high demand",
             ),
-            "Codex connection failed; check network and service availability",
+            "Codex connection failed or its service is busy; check the network and service",
         ),
     )
     for category, needles, diagnostic in categories:
