@@ -561,7 +561,11 @@ def check(
                 "duplicate" if confirmed else "withdrawn", reason, candidate_id=candidate["id"]
             )
         except backoff_error as error:
-            if attempt_id is not None:
+            usage = getattr(error, "usage", {})
+            if usage:
+                # Backoff names the blocked model, not the earlier attempted turn(s).
+                selected_model = None
+            elif attempt_id is not None:
                 state.cancel_attempt(session_id, attempt_id)
                 model_called = False
             diagnostics["reviewer_backoff"] = {
@@ -592,6 +596,8 @@ def check(
                     reply_model = getattr(error, "model", None)
                     if isinstance(reply_model, str) and reply_model:
                         selected_model = reply_model
+                    elif usage:
+                        selected_model = None
                 if not error.process_started and attempt_id is not None:
                     state.cancel_attempt(session_id, attempt_id)
                     model_called = False

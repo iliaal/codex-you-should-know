@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Retain reported token usage and the consumed review-budget slot when an
+  `omp` reply reports usage despite a refusal, interruption or backoff.
+  A backoff still names the blocked model in diagnostics, but does not
+  attribute earlier usage to that model. An unstarted refusal without usage
+  still consumes no budget.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

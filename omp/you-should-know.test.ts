@@ -1104,6 +1104,83 @@ describe("omp in-process side-turn reviewer", () => {
 		}
 	});
 
+	test("reported usage before a model-switch backoff consumes the final review budget", async () => {
+		const root = path.resolve(import.meta.dir, "..");
+		const tmpDir = fs.mkdtempSync(path.join("/tmp", "ysk-omp-backoff-usage-"));
+		const dataDir = path.join(tmpDir, "data");
+		const sessionFile = path.join(tmpDir, "session.jsonl");
+		writeOmpTranscriptFixture(sessionFile);
+		const prevDataDir = process.env.YSK_DATA_DIR;
+		process.env.YSK_DATA_DIR = dataDir;
+		try {
+			fs.mkdirSync(dataDir);
+			fs.writeFileSync(path.join(dataDir, "config.toml"), "max_checks_per_session = 2\n");
+			let activeModel = { provider: "provider", id: "limited" };
+			let called = 0;
+			const results: any[] = [];
+			const runner: ChildRunner = request => {
+				const child = defaultChildRunner(request);
+				if (!request.args.includes("event")) return child;
+				return {
+					kill: () => child.kill(),
+					promise: child.promise.then(result => {
+						results.push(JSON.parse(result.stdout));
+						return result;
+					}),
+				};
+			};
+			const h = createHarness(() => okJson({}), {
+				customRunner: runner,
+				scriptPath: path.join(root, "scripts", "you_should_know.py"),
+				sessionId: "sess-backoff-usage",
+				sessionFile,
+				cwd: tmpDir,
+				branch: [{ id: "e1" }, { id: "e4" }],
+				setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
+				clearTimer: handle => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
+				models: { current: () => activeModel },
+				runEphemeralTurn: async opts => {
+					called += 1;
+					if (called === 1) throw new Error("HTTP 429 rate limit; retry-after: 300");
+					opts.onUsage({ usage: { input: 22, cacheRead: 4, output: 3 } });
+					activeModel = { provider: "provider", id: "limited" };
+					throw new Error("Active model changed during ephemeral turn; retry.");
+				},
+			});
+			await h.emit("session_start");
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => results.length === 1);
+			expect(results[0]).toMatchObject({ status: "error" });
+
+			activeModel = { provider: "provider", id: "open" };
+			writeOmpTranscriptFixture(sessionFile, " [turn 2]");
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => results.length === 2);
+			expect(results[1]).toMatchObject({
+				status: "skipped", reason: "reviewer rate limit backoff",
+				usage: { input_tokens: 22, cached_input_tokens: 4, output_tokens: 3 },
+				model: null, model_source: "host",
+			});
+
+			activeModel = { provider: "provider", id: "open" };
+			writeOmpTranscriptFixture(sessionFile, " [turn 3]");
+			await h.emit("agent_end", { willContinue: false });
+			await waitUntil(() => results.length === 3);
+			expect(results[2]).toMatchObject({ status: "skipped", reason: "budget exhausted" });
+			expect(called).toBe(2);
+			await h.runCommand("ysk", "status");
+			const status = JSON.parse(h.notifications.at(-1)!.message);
+			expect(status.model_usage.find((row: any) => row.model === null)).toMatchObject({
+				model_source: "host", model_calls: 1, input_tokens: 22,
+				cached_input_tokens: 4, output_tokens: 3, usage_unknown_calls: 0,
+			});
+		} finally {
+			if (prevDataDir === undefined) delete process.env.YSK_DATA_DIR;
+			else process.env.YSK_DATA_DIR = prevDataDir;
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+
 	test("event model is read at child spawn time rather than review queue time", async () => {
 		let currentModel = { provider: "anthropic", id: "claude-opus-4-6" };
 		const deferreds: DeferredChild[] = [];
@@ -1239,9 +1316,10 @@ describe("omp in-process side-turn reviewer", () => {
 		const h = createHarness(() => okJson({}), {
 			customRunner: driver.runner,
 			models: { current: () => activeModel },
-			runEphemeralTurn: async () => {
+			runEphemeralTurn: async opts => {
 				calledModels.push(`${activeModel.provider}/${activeModel.id}`);
 				if (calledModels.length === 1) {
+					opts.onUsage({ usage: { input: 22, cacheRead: 4, output: 3 } });
 					activeModel = { provider: "provider", id: "limited" };
 					throw new Error("Active model changed during ephemeral turn; retry.");
 				}
@@ -1250,8 +1328,9 @@ describe("omp in-process side-turn reviewer", () => {
 		});
 		await h.emit("agent_end", { willContinue: false });
 		await waitUntil(() => driver.receivedReplies.length === 2);
-		expect(driver.receivedReplies[0]).toMatchObject({ ok: false, category: "backoff", model: "provider/limited", retry_at: future });
+		expect(driver.receivedReplies[0]).toMatchObject({ ok: false, category: "backoff", model: "provider/limited", retry_at: future, usage: { input_tokens: 22, cached_input_tokens: 4, output_tokens: 3 } });
 		expect(driver.receivedReplies[1]).toMatchObject({ ok: false, category: "backoff", model: "provider/limited", retry_at: future });
+		expect(driver.receivedReplies[1]!.usage).toEqual({});
 		expect(calledModels).toEqual(["provider/open"]);
 
 		activeModel = { provider: "provider", id: "open" };

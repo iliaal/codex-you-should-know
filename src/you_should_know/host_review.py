@@ -36,10 +36,13 @@ _CLOSE_FENCE = re.compile(r"```[ \t]*")
 class ReviewerBackoff(RuntimeError):
     """Raised when the host's live session model is currently in rate-limit backoff."""
 
-    def __init__(self, model: str | None, retry_at: float) -> None:
+    def __init__(
+        self, model: str | None, retry_at: float, *, usage: dict[str, int] | None = None
+    ) -> None:
         super().__init__("reviewer rate limit backoff")
         self.model = model
         self.retry_at = retry_at
+        self.usage = dict(usage or {})
 
 
 class HostBackendError(BackendError):
@@ -218,7 +221,7 @@ def decode_reply(line: str, expected_id: int) -> HostReviewResponse:
         if type(retry_at) not in (int, float) or not math.isfinite(retry_at) or retry_at <= 0:
             raise _protocol_error("backoff reply requires positive finite retry_at", usage=usage)
         assert isinstance(raw_model, str)
-        raise ReviewerBackoff(raw_model, float(retry_at))
+        raise ReviewerBackoff(raw_model, float(retry_at), usage=usage)
 
     raw_message = msg.get("message")
     if type(raw_message) is not str:
@@ -232,7 +235,8 @@ def decode_reply(line: str, expected_id: int) -> HostReviewResponse:
             message,
             usage=usage,
             diagnostics={"category": mapped_cat},
-            process_started=bool(usage) if started is None else started,
+            # A refusal on a later side-turn retry may follow reported usage.
+            process_started=bool(usage) or started is True,
             model=raw_model,
         )
     failure = _failure({"message": detail})

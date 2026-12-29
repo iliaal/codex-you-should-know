@@ -624,3 +624,102 @@ def test_omp_user_prompt_submit_and_no_stdin_read_past_first_line(
         code = main(["--data-dir", str(case_dir), "omp", "event"])
         assert code == 0 and json.loads(capsys.readouterr().out)["status"] == "skipped"
         assert stream.reads == 1 and signal.getsignal(signal.SIGTERM) == before_handler
+
+
+@pytest.mark.parametrize("phase", ["finding", "evidence-retry", "confirmation"])
+@pytest.mark.parametrize(
+    ("category", "status", "exit_code"),
+    [
+        ("aborted", "error", 143),
+        ("unavailable", "unavailable", 69),
+        ("tools_unsupported", "unavailable", 69),
+        ("context_limit", "error", 0),
+        ("model_changed", "error", 0),
+        ("backoff", None, 0),
+    ],
+)
+@pytest.mark.parametrize("token_value", [None, 0, 22])
+def test_host_failure_preserves_reported_usage_and_budget(
+    tmp_path: Path, monkeypatch, capsys, phase, category, status, exit_code, token_value
+) -> None:
+    data_dir = tmp_path / "data"
+    transcript = settings_session(tmp_path / "usage.jsonl")
+    sid = "s-usage"
+    pending = phase == "confirmation"
+    if pending:
+        seed_pending(monkeypatch, capsys, data_dir, transcript, sid, tmp_path)
+    retry = phase == "evidence-retry"
+    before = int(pending or retry)
+    data_dir.mkdir(exist_ok=True)
+    (data_dir / "config.toml").write_text(f"max_checks_per_session = {before + 1}\n")
+    reported = token_value is not None
+    tokens = (
+        {
+            "input_tokens": token_value,
+            "cached_input_tokens": token_value // 5,
+            "output_tokens": token_value // 7,
+        }
+        if token_value is not None
+        else {}
+    )
+    backoff = category == "backoff"
+    retry_at = time.time() + 300
+    # A previous side-turn can report usage before a retry reaches a refusal.
+    # Backoff's model identifies the blocked retry, not the model that ran.
+    model = None if category == "unavailable" else "provider/limited" if backoff else "provider/m"
+
+    calls = 0
+
+    def respond(req):
+        nonlocal calls
+        calls += 1
+        assert req["kind"] == ("confirmation" if pending else "finding")
+        if retry and calls == 1:
+            return host_ok_reply(
+                req,
+                finding_dict("missing quote"),
+                model="provider/first",
+                usage={"input_tokens": 9, "output_tokens": 2},
+            )
+        extra = {"retry_at": retry_at} if backoff else {}
+        return fail_reply(req, category, "stopped", model=model, usage=tokens, **extra)
+
+    event = stop_event(sid, transcript, tmp_path, model="provider/open")
+    code, out, err, reqs = run_host_event(monkeypatch, capsys, data_dir, event, respond)
+    result = json.loads(out)
+    assert code == exit_code, err
+    expected_status = ("pending" if pending else "skipped") if backoff else status
+    assert result["status"] == expected_status
+    assert len(reqs) == 1 + int(retry)
+    assert result["usage"] == tokens
+    with closing(State(data_dir)) as state:
+        assert state.session(sid).attempts == before + int(reported)
+        assert (state.pending_candidate(sid) is not None) == pending
+        assert state.notes() == []
+        rows = state.diagnostics(include_skipped=True)["recent_checks"]
+        row = rows[0]
+        if retry:
+            assert rows[1]["outcome"] == "retrying"
+            assert rows[1]["model"] == "provider/first"
+            assert rows[1]["input_tokens"] == 9 and rows[1]["output_tokens"] == 2
+        assert row["model_called"] is reported
+        assert row["usage_reported"] is reported
+        assert row["model"] == (model if reported and not backoff else None)
+        assert row["model_source"] == ("host" if reported else None)
+        for key in ("input_tokens", "cached_input_tokens", "output_tokens"):
+            assert row[key] == tokens.get(key, 0)
+        if backoff:
+            assert row["diagnostics"]["reviewer_backoff"] == {
+                "model": model,
+                "retry_at": retry_at,
+            }
+
+    if reported:
+
+        def unexpected(_req):
+            pytest.fail("reported usage already consumed the last review attempt")
+
+        code, out, err, reqs = run_host_event(monkeypatch, capsys, data_dir, event, unexpected)
+        assert code == 0, err
+        assert json.loads(out)["reason"] == "budget exhausted"
+        assert reqs == []
