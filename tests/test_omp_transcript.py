@@ -1164,3 +1164,127 @@ def test_omp_skipped_summary_payload_does_not_accumulate(tmp_path: Path) -> None
     assert offset == path.stat().st_size
     assert checkpoint["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert peak < 3 * 1024 * 1024
+
+
+def _content_entry(role: str, entry_id: str, parent: str | None, content: object) -> dict:
+    message = {
+        "role": role,
+        "content": content,
+        "stopReason": "stop",
+        "toolCallId": "call",
+        "display": True,
+        "customType": "test",
+        "attribution": "agent",
+    }
+    if role == "custom_message":
+        return {"type": role, "id": entry_id, "parentId": parent, **message}
+    return {"type": "message", "id": entry_id, "parentId": parent, "message": message}
+
+
+@pytest.mark.parametrize("role", ["user", "assistant", "toolResult", "custom", "custom_message"])
+def test_omp_invisible_content_keeps_visible_order_and_checkpoint(
+    tmp_path: Path, role: str
+) -> None:
+    visible = [{"type": "text", "text": "First"}]
+    if role == "assistant":
+        visible.append(
+            {"type": "toolCall", "name": "read", "id": "call", "arguments": {"path": "x"}}
+        )
+    visible.append({"type": "text", "text": "Second"})
+    ignored = [
+        {"type": "thinking", "thinking": "private"},
+        {"type": "image", "data": "pixels"},
+        {"type": None, "text": [None]},
+        {"type": {"nested": None}, "text": "ignored"},
+    ]
+    mixed = [*ignored, visible[0], *ignored, *visible[1:], *ignored]
+    entries = [
+        user_entry("root", None, "Please review."),
+        _content_entry(role, "entry", "root", mixed),
+    ]
+    path = write_omp_session(tmp_path / "mixed.jsonl", entries)
+    plain = write_omp_session(
+        tmp_path / "plain.jsonl", [entries[0], _content_entry(role, "entry", "root", visible)]
+    )
+    checkpoint: dict[str, str] = {}
+    text, offset = read_snapshot(path, reader="omp", checkpoint=checkpoint)
+    assert text == read_snapshot(plain, reader="omp")[0]
+    assert "First" in text and "Second" in text and "private" not in text
+    assert read_transcript(path, reader="omp") == text
+    assert last_assistant_message(path, reader="omp") == last_assistant_message(plain, reader="omp")
+    assert checkpoint["leaf_id"] == "entry"
+    assert checkpoint["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert offset == path.stat().st_size
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(assistant_entry("next", "entry", "Next.")) + "\n")
+    subsequent, _ = read_since_snapshot(
+        path,
+        offset,
+        reader="omp",
+        expected_checkpoint=checkpoint,
+        leaf_id="entry",
+        adopt_advanced_leaf=True,
+    )
+    assert "Next." in subsequent and "First" not in subsequent
+
+
+@pytest.mark.parametrize("role", ["user", "assistant", "toolResult", "custom", "custom_message"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        17,
+        [None],
+        {"type": "text", "text": None},
+        {"type": "text", "text": [None]},
+        {"type": "text"},
+    ],
+)
+def test_omp_invisible_content_does_not_hide_malformed_items(
+    tmp_path: Path, role: str, bad: object
+) -> None:
+    entry = _content_entry(role, "entry", None, [{"type": "thinking", "thinking": "ignored"}, bad])
+    path = write_omp_session(tmp_path / "bad.jsonl", [entry])
+    with pytest.raises(TranscriptFormatError, match="content item|missing its text field"):
+        read_snapshot(path, reader="omp")
+    with pytest.raises(TranscriptFormatError, match="content item|missing its text field"):
+        last_assistant_message(path, reader="omp")
+
+
+def test_omp_ignored_content_payload_does_not_accumulate(tmp_path: Path) -> None:
+    # A tool-heavy implementation session can contain thinking, images and
+    # extension blocks that are never part of YSK's visible evidence.
+    entries = [user_entry("root", None, "Review the inventory import.")]
+    parent = "root"
+    for index in range(128):
+        role = ["assistant", "user", "toolResult", "custom", "custom_message"][index % 5]
+        entry_id = f"entry-{index}"
+        ignored = (
+            {"type": "thinking", "thinking": "Review inventory. " * 1821}
+            if role == "assistant"
+            else {"type": "image", "data": "QUJD" * 8000, "mimeType": "image/png"}
+        )
+        entries.append(
+            _content_entry(
+                role,
+                entry_id,
+                parent,
+                [ignored, {"type": "text", "text": f"Import check {index}."}],
+            )
+        )
+        parent = entry_id
+    entries.append(assistant_entry("leaf", parent, "Verified inventory."))
+    path = write_omp_session(tmp_path / "content.jsonl", entries)
+    del entries
+    checkpoint: dict[str, str] = {}
+    tracemalloc.start()
+    try:
+        text, offset = read_snapshot(path, reader="omp", checkpoint=checkpoint)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert "Verified inventory." in text and "QUJD" not in text and "Review inventory." not in text
+    assert checkpoint["leaf_id"] == "leaf"
+    assert checkpoint["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert offset == path.stat().st_size
+    assert peak < 3 * 1024 * 1024

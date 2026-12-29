@@ -727,6 +727,36 @@ def _omp_walk_chain(
     return chain[boundary_index + 1 :], boundary_id
 
 
+def _omp_discard_invisible_content(row: dict[str, Any]) -> None:
+    # Retain every non-object item for the active-chain reader to reject.
+    # Unknown block types are ignored there; they can carry large thinking
+    # traces or image data that do not need to live in the branch index.
+    kind = row.get("type")
+    if kind == "custom_message":
+        message = row
+        visible_types = ("text",)
+    elif kind == "message":
+        message = row.get("message")
+        if not isinstance(message, dict):
+            return
+        role = message.get("role")
+        if role == "assistant":
+            visible_types = ("text", "toolCall")
+        elif role in ("user", "custom", "toolResult"):
+            visible_types = ("text",)
+        else:
+            return
+    else:
+        return
+    content = message.get("content")
+    if isinstance(content, list):
+        message["content"] = [
+            item
+            for item in content
+            if not isinstance(item, dict) or item.get("type") in visible_types
+        ]
+
+
 def _omp_parse_stream(
     stream: BinaryIO,
     *,
@@ -778,6 +808,8 @@ def _omp_parse_stream(
                     row = {
                         key: row[key] for key in ("type", "parentId", "activeLeafId") if key in row
                     }
+                else:
+                    _omp_discard_invisible_content(row)
                 entry = _OmpEntry(row, entry_id, start, line_number, line_prefix)
                 if entry_id in entries_by_id:
                     # Defer the first duplicate until the JSONL reader has
