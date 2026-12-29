@@ -10,6 +10,15 @@
   attribute earlier usage to that model. An unstarted refusal without usage
   still consumes no budget.
 
+### Performance
+
+- Drop invisible content blocks from the in-memory `omp` branch index for
+  user, assistant, tool-result and custom messages while preserving visible
+  text, assistant tool calls, and malformed content checks. A synthetic
+  96-turn inventory-review session with thinking and image blocks reduced
+  median traced peak memory by 60.2% (7.67 MB to 3.05 MB), with identical
+  excerpts and checkpoints.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added
