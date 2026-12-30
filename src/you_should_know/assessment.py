@@ -511,16 +511,29 @@ claim is false or contradicted. This requires evidence quotes from both sides.
             prefix = render_prefix()
             prefix_bytes = len(prefix.encode())
     if topics and prefix_bytes + suffix_bytes > MAX_PROMPT_BYTES // 4:
-        # The rendered JSON grows strictly with each additional topic.
-        # Find the same newest-first prefix without serializing every shorter history.
-        low, high = 0, len(topics) - 1
-        while low < high:
-            middle = (low + high + 1) // 2
-            if len(render_prefix(middle).encode()) + suffix_bytes <= MAX_PROMPT_BYTES // 4:
-                low = middle
-            else:
-                high = middle - 1
-        del topics[low:]
+        # Account for known topics in bounded JSON batches. The history
+        # with zero topics already includes the list's square brackets.
+        # Stop encoding batches as soon as the quarter-budget is reached;
+        # only the last partial batch needs individual string sizes.
+        remaining = MAX_PROMPT_BYTES // 4 - len(render_prefix(0).encode()) - suffix_bytes
+        count = 0
+        for start in range(0, len(topics), 64):
+            batch = topics[start : start + 64]
+            cost = len(json.dumps(batch, ensure_ascii=False).encode()) - 2
+            if count:
+                cost += 2
+            if cost <= remaining:
+                count += len(batch)
+                remaining -= cost
+                continue
+            for topic in batch:
+                cost = len(json.dumps(topic, ensure_ascii=False).encode()) + (2 if count else 0)
+                if cost > remaining:
+                    break
+                count += 1
+                remaining -= cost
+            break
+        del topics[count:]
         prefix = render_prefix()
         prefix_bytes = len(prefix.encode())
     # The instructions and history cannot change once their entries have been
