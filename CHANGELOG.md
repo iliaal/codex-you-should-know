@@ -32,6 +32,10 @@
   unchanged. A synthetic 96-task inventory review with structured tool
   results reduced median traced peak memory from 8,169,097 to 2,533,953
   bytes (69.0% less).
+- Cap retained known-topic history in bounded JSON batches instead of
+  repeatedly serializing larger history prefixes. Preparing identical review
+  prompts with 600 and 2,400 synthetic inventory-review topics used 47.1% and
+  32.6% less CPU (median paired reductions), respectively.
 
 ## [0.4.0] - 2026-12-28
 
