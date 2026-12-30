@@ -9,6 +9,9 @@
   A backoff still names the blocked model in diagnostics, but does not
   attribute earlier usage to that model. An unstarted refusal without usage
   still consumes no budget.
+- Pass `CODEX_CA_CERTIFICATE` to the Codex reviewer. Behind a TLS-inspecting
+  proxy whose certificate was set only there, reviews failed with a
+  connection error, although Codex itself could connect.
 
 ### Performance
 

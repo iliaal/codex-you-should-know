@@ -156,6 +156,34 @@ class BackendTests(unittest.TestCase):
         self.assertIn('web_search="disabled"', arguments)
         self.assertEqual(arguments[arguments.index("--model") + 1], "chosen-model")
 
+    def test_passes_certificate_settings_to_the_reviewer(self) -> None:
+        self.cli(
+            """
+            capture.joinpath('env.json').write_text(json.dumps(dict(os.environ)))
+            out.write_text('{"finding":null}')
+            print('{"type":"turn.completed"}')
+            """
+        )
+        settings = {
+            "CODEX_CA_CERTIFICATE": "/certificates/codex.pem",
+            "SSL_CERT_FILE": "/certificates/system.pem",
+            "SSL_CERT_DIR": "/certificates",
+        }
+        for name, value in settings.items():
+            with self.subTest(only=name), patch.dict(os.environ):
+                for other in settings:
+                    os.environ.pop(other, None)
+                os.environ[name] = value
+                review("test", self.schema, timeout=5)
+                captured = json.loads((self.root / "env.json").read_text())
+                self.assertEqual(
+                    {key: captured[key] for key in settings if key in captured}, {name: value}
+                )
+        with self.subTest("all set"), patch.dict(os.environ, settings):
+            review("test", self.schema, timeout=5)
+            captured = json.loads((self.root / "env.json").read_text())
+            self.assertEqual({key: captured.get(key) for key in settings}, settings)
+
     def test_rejects_tool_events_without_exposing_event_data(self) -> None:
         for kind in ("command_execution", "file_change", "mcp_tool_call", "web_search"):
             with self.subTest(kind=kind):

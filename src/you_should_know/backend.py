@@ -29,6 +29,7 @@ _ENVIRONMENT = frozenset(
         "LANG",
         "LC_ALL",
         "CODEX_HOME",
+        "CODEX_CA_CERTIFICATE",
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "HTTPS_PROXY",
