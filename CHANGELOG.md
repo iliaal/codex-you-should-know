@@ -12,6 +12,11 @@
 
 ### Performance
 
+- Retain only the role in the branch index for already-ignored `omp`
+  developer, manual execution, hook, file mention and summary messages.
+  Reading and preparing a review prompt for a synthetic 80-batch inventory
+  session with manual Bash/Python output used 63.7% less traced peak memory
+  (6,702,102 to 2,432,822 bytes); excerpts, prompts and checkpoints match.
 - Drop invisible content blocks from the in-memory `omp` branch index for
   user, assistant, tool-result and custom messages while preserving visible
   text, assistant tool calls, and malformed content checks. A synthetic

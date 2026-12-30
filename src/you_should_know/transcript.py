@@ -740,6 +740,12 @@ def _omp_discard_invisible_content(row: dict[str, Any]) -> None:
         if not isinstance(message, dict):
             return
         role = message.get("role")
+        if isinstance(role, str) and role in _OMP_SKIP_ROLES:
+            # These messages never produce evidence frames. In particular,
+            # manual execution output and file mentions can be large. Keep
+            # the role for the reader and the outer row for branch identity.
+            row["message"] = {"role": role}
+            return
         if role == "assistant":
             visible_types = ("text", "toolCall")
         elif role in ("user", "custom", "toolResult"):
