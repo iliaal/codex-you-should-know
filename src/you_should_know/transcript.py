@@ -748,6 +748,10 @@ def _omp_discard_invisible_content(row: dict[str, Any]) -> None:
             return
     else:
         return
+    # Tool/extension details can contain a second structured representation
+    # of the result, but visible frames never use this metadata. Keep the
+    # original bytes in the checkpoint hash, not the in-memory branch index.
+    message.pop("details", None)
     content = message.get("content")
     if isinstance(content, list):
         message["content"] = [

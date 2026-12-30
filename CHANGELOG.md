@@ -18,6 +18,12 @@
   96-turn inventory-review session with thinking and image blocks reduced
   median traced peak memory by 60.2% (7.67 MB to 3.05 MB), with identical
   excerpts and checkpoints.
+- Drop unused `details` metadata from the in-memory `omp` branch index for
+  recognized user, assistant, tool-result, custom-role and custom-message
+  entries. The raw transcript, visible frames and checkpoint hashes remain
+  unchanged. A synthetic 96-task inventory review with structured tool
+  results reduced median traced peak memory from 8,169,097 to 2,533,953
+  bytes (69.0% less).
 
 ## [0.4.0] - 2026-12-28
 
