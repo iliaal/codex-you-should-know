@@ -1251,6 +1251,60 @@ def test_omp_invisible_content_does_not_hide_malformed_items(
         last_assistant_message(path, reader="omp")
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [{}, {"message": None}, {"message": 17}, {"message": "bad"}, {"message": [None]}],
+)
+def test_omp_non_object_message_keeps_branch_validation(tmp_path: Path, fields: dict) -> None:
+    root = user_entry("root", None, "Please review.")
+    path = write_omp_session(tmp_path / "session.jsonl", [root])
+    checkpoint: dict[str, str] = {}
+    _, offset = read_snapshot(path, reader="omp", checkpoint=checkpoint)
+    bad = {"type": "message", "id": "bad", "parentId": "root", **fields}
+    good = assistant_entry("good", "root", "Verified.")
+    with path.open("a", encoding="utf-8") as stream:
+        for entry in (bad, good):
+            stream.write(json.dumps(entry) + "\n")
+
+    plain = write_omp_session(tmp_path / "plain.jsonl", [root, good])
+    text, cursor = read_snapshot(path, reader="omp")
+    assert text == read_snapshot(plain, reader="omp")[0]
+    assert read_transcript(path, reader="omp") == text
+    assert last_assistant_message(path, reader="omp") == "Verified."
+    assert cursor == path.stat().st_size
+    advanced: dict[str, str] = {}
+    delta, _ = read_since_snapshot(
+        path,
+        offset,
+        reader="omp",
+        expected_checkpoint=checkpoint,
+        checkpoint=advanced,
+        leaf_id="root",
+        adopt_advanced_leaf=True,
+    )
+    assert "Verified." in delta and "Please review." not in delta
+    assert advanced["leaf_id"] == "good"
+    assert advanced["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+    # Pruning invisible content must leave a malformed message available for
+    # the visible reader to reject when that branch is selected.
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(assistant_entry("bad-child", "bad", "Not valid.")) + "\n")
+    for read in (read_snapshot, read_transcript, last_assistant_message):
+        with pytest.raises(TranscriptFormatError, match="missing its message object"):
+            read(path, reader="omp")
+    with pytest.raises(TranscriptFormatError, match="missing its message object"):
+        read_since_snapshot(
+            path,
+            offset,
+            reader="omp",
+            expected_checkpoint=checkpoint,
+            leaf_id="root",
+            adopt_advanced_leaf=True,
+        )
+    assert read_snapshot(path, reader="omp", leaf_id="good")[0] == text
+
+
 def test_omp_ignored_content_payload_does_not_accumulate(tmp_path: Path) -> None:
     # A tool-heavy implementation session can contain thinking, images and
     # extension blocks that are never part of YSK's visible evidence.
