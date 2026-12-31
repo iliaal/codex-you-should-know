@@ -346,7 +346,11 @@ def _records(
             raise TranscriptError(f"Invalid JSONL at transcript line {line_number}") from exc
         if not isinstance(row, dict):
             raise TranscriptError(f"Expected a Codex rollout object at line {line_number}")
+        # The decoded object owns its data. Do not keep the raw and decoded
+        # JSON buffers live while the caller renders or retains the record.
+        del raw, text
         yield row, None
+        del row
     if checkpoint is not None and digest is not None:
         checkpoint["sha256"] = digest.hexdigest()
 

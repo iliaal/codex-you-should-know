@@ -324,6 +324,36 @@ def test_skips_oversized_record_and_reads_later_work(tmp_path: Path) -> None:
     assert len(text) <= 512
 
 
+@pytest.mark.parametrize("prefix", ["", " "])
+@pytest.mark.parametrize("character", ["X", "é"])
+def test_records_release_source_buffers_before_yield(tmp_path, prefix, character):
+    from you_should_know.transcript import _records
+
+    body = character * 200_000
+    record = {"type": "response_item", "payload": {"type": "function_call_output", "output": body}}
+    raw = (prefix + json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+    path = tmp_path / "record.jsonl"
+    path.write_bytes(raw)
+    digest = hashlib.sha256()
+    location = {}
+    checkpoint = {}
+    with path.open("rb") as stream:
+        tracemalloc.start()
+        try:
+            records = _records(stream, location=location, checkpoint=checkpoint, digest=digest)
+            row, marker = next(records)
+            retained, _ = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert row == record and marker is None
+        assert location["line_prefix"] == raw[:200]
+        assert list(records) == []
+    assert checkpoint["sha256"] == hashlib.sha256(raw).hexdigest()
+    # The parsed body is retained; neither the original bytes nor the decoded
+    # JSON should remain live across the generator's yield.
+    assert retained < len(body) * 2
+
+
 def test_large_record_does_not_require_loading_the_file_into_memory(tmp_path: Path) -> None:
     path = rollout(tmp_path, message("user", "Initial synthetic request"))
     with path.open("ab") as stream:
