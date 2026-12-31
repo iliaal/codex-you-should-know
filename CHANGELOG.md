@@ -15,6 +15,13 @@
 
 ### Performance
 
+- Release the raw and decoded JSON line buffers before yielding a parsed
+  transcript record. Reading a synthetic 18-batch shipment export with
+  `read_snapshot()` used 20.5–30.5% less traced peak Python memory on ASCII,
+  multilingual and mixed Codex logs (five paired runs, Python 3.12), with
+  identical excerpts, offsets and checkpoints. Short logs and ordinary
+  `omp` branch-index memory did not show a comparable reduction.
+
 - Avoid rebuilding and encoding the entire Python confirmation prompt at each
   excerpt search step. Preparing synthetic multilingual shipment confirmations
   reduced traced peak memory from 1,255,962 to 778,667 bytes (38.0% less) at
