@@ -15,6 +15,11 @@
 
 ### Performance
 
+- Avoid rebuilding and encoding the entire Python confirmation prompt at each
+  excerpt search step. Preparing synthetic multilingual shipment confirmations
+  reduced traced peak memory from 1,255,962 to 778,667 bytes (38.0% less) at
+  default context size and from 2,530,011 to 1,480,121 bytes (41.5% less) at
+  the larger configured size, with identical prompts and evidence excerpts.
 - Validate reviewer text against compiled control-character patterns rather than
   inspecting every character in Python. Decoding and validating synthetic
   inventory-review findings, clear results and confirmations used 59.9% less

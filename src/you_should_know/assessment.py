@@ -602,25 +602,30 @@ contradicts an assistant claim, retain a quote from each side in your evidence.
         ensure_ascii=False,
     )
 
-    def render(before: str, after: str) -> str:
-        return (
-            instructions
-            + "\nCandidate (JSON):\n"
-            + description
-            + (
-                "\nBEGIN ORIGINAL CONVERSATION\n" + before + "\nEND ORIGINAL CONVERSATION\n"
-                "\nBEGIN SUBSEQUENT CONVERSATION\n" + after + "\nEND SUBSEQUENT CONVERSATION\n"
-            )
-        )
+    prefix = (
+        instructions + "\nCandidate (JSON):\n" + description + "\nBEGIN ORIGINAL CONVERSATION\n"
+    )
+    separator = "\nEND ORIGINAL CONVERSATION\n\nBEGIN SUBSEQUENT CONVERSATION\n"
+    suffix = "\nEND SUBSEQUENT CONVERSATION\n"
 
-    prompt = render(original, subsequent)
-    if len(prompt.encode()) <= MAX_PROMPT_BYTES:
-        return prompt, original + "\n\n" + subsequent
+    def render(before: str, after: str) -> str:
+        return "".join((prefix, before, separator, after, suffix))
+
+    # Only the conversation excerpts vary across the clipping search.
+    try:
+        available = MAX_PROMPT_BYTES - len(prefix.encode()) - len(separator) - len(suffix)
+        fits = len(str.encode(original)) + len(str.encode(subsequent)) <= available
+    except UnicodeEncodeError:
+        # Preserve the original complete-prompt error and its character offset.
+        render(original, subsequent).encode()
+        raise
+    if fits:
+        return render(original, subsequent), original + "\n\n" + subsequent
     low, high = 0, len(original) + len(subsequent)
     original_plan = _plan_excerpt(original) if original else None
     subsequent_plan = _plan_excerpt(subsequent) if subsequent else None
     before, after = _excerpt(original, 0, original_plan), _excerpt(subsequent, 0, subsequent_plan)
-    best, shown = render(before, after), before + "\n\n" + after
+    best_before, best_after = before, after
     while low <= high:
         keep = (low + high) // 2
         after_keep = min(len(subsequent), keep * 2 // 3)
@@ -630,13 +635,12 @@ contradicts an assistant claim, retain a quote from each side in your evidence.
             _excerpt(original, before_keep, original_plan),
             _excerpt(subsequent, after_keep, subsequent_plan),
         )
-        prompt = render(before, after)
-        if len(prompt.encode()) <= MAX_PROMPT_BYTES:
-            best, low = prompt, keep + 1
-            shown = before + "\n\n" + after
+        if len(str.encode(before)) + len(str.encode(after)) <= available:
+            best_before, best_after = before, after
+            low = keep + 1
         else:
             high = keep - 1
-    return best, shown
+    return render(best_before, best_after), best_before + "\n\n" + best_after
 
 
 def make_confirmation_prompt(candidate: Finding, original: str, subsequent: str) -> str:
