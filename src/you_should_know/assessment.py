@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Iterable
 from difflib import SequenceMatcher
 from typing import NamedTuple
@@ -33,6 +34,9 @@ NO_FINDING_CATEGORIES = (
 MAX_REJECTED_RESPONSE_CHARS = 16_384
 MAX_PROMPT_BYTES = 262_144
 
+_CONTROL_TEXT = re.compile(r"[\x00-\x08\x0b-\x1f]")
+_CONTROL_EVIDENCE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
 
 def rejected_response_diagnostics(response: object) -> dict:
     """Retain bounded, unvalidated JSON for inspection, never as a finding."""
@@ -51,8 +55,8 @@ def _text(value: object, field: str, maximum: int) -> str:
         value.encode("utf-8")
     except UnicodeEncodeError as error:
         raise AssessmentError(f"Reviewer returned invalid Unicode in {field}") from error
-    whitespace = "\n\t\r" if field == "evidence" else "\n\t"
-    if any(ord(char) < 32 and char not in whitespace for char in value):
+    controls = _CONTROL_EVIDENCE if field == "evidence" else _CONTROL_TEXT
+    if controls.search(value):
         raise AssessmentError(f"Reviewer returned control characters in {field}")
     return value
 
