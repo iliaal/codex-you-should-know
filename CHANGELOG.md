@@ -15,6 +15,12 @@
 
 ### Performance
 
+- Validate reviewer text against compiled control-character patterns rather than
+  inspecting every character in Python. Decoding and validating synthetic
+  inventory-review findings, clear results and confirmations used 59.9% less
+  CPU for short excerpts and 17.8% less for 16 KB tool-heavy excerpts (median
+  paired reductions); accepted text, errors, and evidence checks match.
+
 - Retain only the role in the branch index for already-ignored `omp`
   developer, manual execution, hook, file mention and summary messages.
   Reading and preparing a review prompt for a synthetic 80-batch inventory
