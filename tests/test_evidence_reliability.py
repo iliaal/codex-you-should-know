@@ -602,3 +602,88 @@ def test_rejected_diagnostics_do_not_treat_gap_as_exact_match(boundary):
     assert details is not None
     assert details["quotes"][0]["exact_sources"] == []
     assert details["quotes"][0]["nearest"]["ratio"] < 1.0
+
+
+@pytest.mark.parametrize(
+    "original,subsequent",
+    [
+        ("", "配送😀" * 64),
+        ("配送😀" * 64, ""),
+        ("ASCII shipment " * 32, "配送😀" * 64),
+        (
+            frame("user", "Keep the shipment report.")
+            + "\n\n"
+            + frame("tool result: shipment", "倉庫😀" * 128),
+            frame("assistant final", "Shipment still held.")
+            + "\n\n"
+            + frame("tool result: audit", "確認😀" * 128),
+        ),
+    ],
+)
+def test_confirmation_byte_budget_matches_full_prompt_search(monkeypatch, original, subsequent):
+    candidate = assessment.Finding("配送", "Held", r"Literal \n", ["😀"])
+    empty, _ = assessment.prepare_confirmation_prompt(candidate, "", "")
+    start = "\nBEGIN ORIGINAL CONVERSATION\n"
+    separator = "\nEND ORIGINAL CONVERSATION\n\nBEGIN SUBSEQUENT CONVERSATION\n"
+    prefix, suffix = empty.split(start, 1)
+    _, suffix = suffix.split(separator, 1)
+
+    def render(before, after):
+        return prefix + start + before + separator + after + suffix
+
+    full = render(original, subsequent)
+    plans = [assessment._plan_excerpt(t) if t else None for t in (original, subsequent)]
+    for budget in sorted(
+        {
+            len(empty.encode()) + 200,
+            len(full.encode()) - 1,
+            len(full.encode()),
+            len(full.encode()) + 1,
+        }
+    ):
+        monkeypatch.setattr(assessment, "MAX_PROMPT_BYTES", budget)
+        if len(full.encode()) <= budget:
+            expected = full, original + "\n\n" + subsequent
+        else:
+            before = assessment._excerpt(original, 0, plans[0])
+            after = assessment._excerpt(subsequent, 0, plans[1])
+            expected = render(before, after), before + "\n\n" + after
+            low, high = 0, len(original) + len(subsequent)
+            while low <= high:
+                keep = (low + high) // 2
+                after_keep = min(len(subsequent), keep * 2 // 3)
+                before_keep = min(len(original), keep - after_keep)
+                after_keep = min(len(subsequent), keep - before_keep)
+                before = assessment._excerpt(original, before_keep, plans[0])
+                after = assessment._excerpt(subsequent, after_keep, plans[1])
+                prompt = render(before, after)
+                if len(prompt.encode()) <= budget:
+                    expected = prompt, before + "\n\n" + after
+                    low = keep + 1
+                else:
+                    high = keep - 1
+        assert assessment.prepare_confirmation_prompt(candidate, original, subsequent) == expected
+
+
+@pytest.mark.parametrize("location", ["candidate", "original", "subsequent"])
+def test_confirmation_invalid_unicode_reports_complete_prompt_offset(location):
+    candidate = assessment.Finding("topic", "summary", "explanation", ["evidence"])
+    original, subsequent = "first text", "later text"
+    prompt, _ = assessment.prepare_confirmation_prompt(candidate, original, subsequent)
+    invalid = "\ud800\ud801"
+    source = {"candidate": "summary", "original": original, "subsequent": subsequent}[location]
+    if location == "candidate":
+        prompt = prompt.replace('"summary": "summary"', f'"summary": "{invalid}"', 1)
+    else:
+        prompt = prompt.replace(source, invalid, 1)
+    with pytest.raises(UnicodeEncodeError) as expected:
+        prompt.encode()
+    if location == "candidate":
+        candidate = assessment.Finding("topic", invalid, "explanation", ["evidence"])
+    elif location == "original":
+        original = invalid
+    else:
+        subsequent = invalid
+    with pytest.raises(UnicodeEncodeError) as actual:
+        assessment.prepare_confirmation_prompt(candidate, original, subsequent)
+    assert actual.value.args == expected.value.args
