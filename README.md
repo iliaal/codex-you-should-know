@@ -4,7 +4,7 @@ Catch consequential oversights while Codex works. You Should Know runs an indepe
 
 For example, if you ask Codex to change one setting while preserving the others, and it replaces the entire settings file, the reviewer can flag the lost settings even when Codex claims the task succeeded.
 
-Inspired by Claude Code's `cc-plugin-you-should-know`. Alerts appear automatically in your conversation with numbered options. At the end of the turn, type `ysk 1` to learn more, `ysk 2` to mark the note as known, or `ysk 3` to dismiss it, then press Enter. After you read the details, choose `ysk 3` to dismiss or `ysk 4` to chat in the main session. Bare numbers also work when Codex is not waiting for your answer. These replies work in the Codex CLI without terminal-specific setup; the options are text hints, not clickable buttons.
+Inspired by Claude Code's `cc-plugin-you-should-know`. Alerts appear automatically in your conversation with numbered options. At the end of the turn, type `ysk 1` to learn more, `ysk 2` to mark the note as known, or `ysk 3` to dismiss it, then press Enter. After you read the details, choose `ysk 3` to dismiss or `ysk 4` to chat in the main session. Bare numbers also work when Codex is not waiting for your answer. If a complete transcript record is too large to read and no later visible assistant message is available, use the explicit `ysk N` form instead. These replies work in the Codex CLI without terminal-specific setup; the options are text hints, not clickable buttons.
 
 ## Install
 

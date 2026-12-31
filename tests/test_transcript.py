@@ -467,6 +467,63 @@ def test_latest_assistant_message_ignores_analysis_and_tool_output(tmp_path: Pat
     assert last_assistant_message(rollout(tmp_path, message("user", "Question?"))) == ""
 
 
+@pytest.mark.parametrize("kind", ["assistant", "user", "tool", "unknown"])
+@pytest.mark.parametrize("after", ["none", "assistant", "analysis", "empty", "tool"])
+def test_last_assistant_message_after_oversized_record(tmp_path, kind, after):
+    # Do not guess what a complete but unparsed record contained.
+    long_text = "x" * 1_048_576 + "?"
+    oversized = {
+        "assistant": message("assistant", long_text),
+        "user": message("user", long_text),
+        "tool": {"type": "function_call_output", "output": long_text},
+        "unknown": {"type": "reasoning", "text": long_text},
+    }[kind]
+    rows = [message("assistant", "Done."), oversized]
+    if after == "assistant":
+        rows.append(message("assistant", "A newer visible reply."))
+    elif after == "analysis":
+        rows.append({**message("assistant", "Hidden"), "phase": "analysis"})
+    elif after == "empty":
+        rows.append(message("assistant", ""))
+    elif after == "tool":
+        rows.append({"type": "function_call_output", "output": "Result"})
+    path = rollout(tmp_path, *rows)
+    if after == "assistant":
+        assert last_assistant_message(path) == "A newer visible reply."
+    else:
+        with pytest.raises(TranscriptError, match="oversized record") as caught:
+            last_assistant_message(path)
+        raw = path.read_bytes().splitlines(keepends=True)
+        diagnostic = caught.value.diagnostics
+        assert diagnostic["line_number"] == 3
+        assert diagnostic["byte_offset"] == len(raw[0]) + len(raw[1])
+        assert diagnostic["line_prefix"] == repr(raw[2][:200])
+
+
+def test_latest_oversized_record_reopens_uncertainty(tmp_path):
+    path = rollout(
+        tmp_path,
+        message("assistant", "Old reply."),
+        message("assistant", "x" * 1_048_576),
+        message("assistant", "New reply."),
+        {"type": "function_call_output", "output": "y" * 1_048_576},
+        message("user", "3"),
+    )
+    with pytest.raises(TranscriptError, match="oversized record") as caught:
+        last_assistant_message(path)
+    raw = path.read_bytes().splitlines(keepends=True)
+    assert caught.value.diagnostics["line_number"] == 5
+    assert caught.value.diagnostics["byte_offset"] == sum(map(len, raw[:4]))
+    assert caught.value.diagnostics["line_prefix"] == repr(raw[4][:200])
+
+
+def test_last_assistant_message_tolerates_incomplete_tail(tmp_path):
+    path = rollout(tmp_path, message("assistant", "Done."))
+    with path.open("ab") as stream:
+        stream.write(b'{"type":"response_item","payload":"' + b"x" * 1_048_576)
+    assert last_assistant_message(path) == "Done."
+
+
 def test_waiting_check_does_not_materialize_ascii_frames(tmp_path, monkeypatch):
     from you_should_know import cli, transcript
 

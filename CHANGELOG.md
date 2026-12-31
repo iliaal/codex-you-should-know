@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Require explicit `ysk N` note replies when a complete oversized Codex
+  transcript record obscures the latest assistant message. Bare digits are
+  passed through rather than accidentally consuming an answer to a question.
+
 - Retain reported token usage and the consumed review-budget slot when an
   `omp` reply reports usage despite a refusal, interruption or backoff.
   A backoff still names the blocked model in diagnostics, but does not

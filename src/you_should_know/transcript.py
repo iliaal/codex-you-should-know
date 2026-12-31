@@ -16,6 +16,7 @@ _MAX_LINE_BYTES = 1_048_576
 _TRUNCATED = "\n[... content truncated ...]\n"
 _OMITTED = "[... earlier conversation omitted ...]"
 _INCOMPLETE = "[Incomplete final transcript record omitted]"
+_OVERSIZED = "[Oversized transcript record omitted]"
 _FINAL_ASSISTANT = "assistant final"
 _READERS = frozenset({"codex", "omp"})
 _ROLLOUT_TYPES = {
@@ -324,7 +325,7 @@ def _records(
                 yield None, _INCOMPLETE
                 break
             digest = record_digest
-            yield None, "[Oversized transcript record omitted]"
+            yield None, _OVERSIZED
             continue
         if complete_only and not raw.endswith(b"\n"):
             stream.seek(start)
@@ -1345,10 +1346,13 @@ def last_assistant_message(path: Path, *, reader: str = "codex", leaf_id: str | 
             raise
         return latest
     recognized = False
+    last_oversized: dict[str, Any] | None = None
     # _stream turns an OSError raised inside this block into TranscriptError with diagnostics.
     with _stream(path, location) as stream:
-        for row, _ in _records(stream, complete_only=True, location=location):
+        for row, marker in _records(stream, complete_only=True, location=location):
             if row is None:
+                if marker == _OVERSIZED:
+                    last_oversized = location.copy()
                 continue
             kind, payload = _record_payload(row)
             if payload is None:
@@ -1359,6 +1363,14 @@ def last_assistant_message(path: Path, *, reader: str = "codex", leaf_id: str | 
             visible = _visible_item(payload, body_only=True)
             if visible and payload.get("type") == "message" and payload.get("role") == "assistant":
                 latest = visible[0]
+                last_oversized = None
+        # An omitted record could have been a later assistant question. Do not
+        # let a stale reply make a bare numeric note action look unambiguous.
+        if last_oversized is not None:
+            location.update(last_oversized)
+            raise TranscriptUnavailable(
+                "Cannot identify latest assistant after an oversized record"
+            )
         if not recognized:
             raise TranscriptError("Empty or unsupported transcript; expected a Codex JSONL rollout")
     return latest
