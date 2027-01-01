@@ -511,8 +511,12 @@ def _omp_visible_frame(label: str, text: str) -> str:
         raise TranscriptFormatError(str(error)) from error
 
 
+def _omp_custom_message_visible(record: dict[str, Any]) -> bool:
+    return record.get("display") is True and record.get("excludeFromContext") is not True
+
+
 def _omp_custom_message_frame(record: dict[str, Any]) -> tuple[str, bool, bool] | None:
-    if record.get("display") is not True or record.get("excludeFromContext") is True:
+    if not _omp_custom_message_visible(record):
         return None
     if "content" not in record:
         raise TranscriptFormatError("Omp custom message is missing its content field")
@@ -739,6 +743,7 @@ def _omp_discard_invisible_content(row: dict[str, Any]) -> None:
     kind = row.get("type")
     if kind == "custom_message":
         message = row
+        role = "custom"
         visible_types = ("text",)
     elif kind == "message":
         message = row.get("message")
@@ -763,6 +768,11 @@ def _omp_discard_invisible_content(row: dict[str, Any]) -> None:
     # of the result, but visible frames never use this metadata. Keep the
     # original bytes in the checkpoint hash, not the in-memory branch index.
     message.pop("details", None)
+    if role == "custom" and not _omp_custom_message_visible(message):
+        # Hidden custom content cannot produce a frame or a content error.
+        # Keep the visibility flags and branch identity intact.
+        message.pop("content", None)
+        return
     content = message.get("content")
     if isinstance(content, list):
         message["content"] = [

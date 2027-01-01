@@ -19,6 +19,14 @@
 
 ### Performance
 
+- Drop custom-message content from the in-memory `omp` branch index when it
+  would never produce a visible transcript frame (display is not true or
+  excludeFromContext is true). Preparing review prompts for synthetic inventory
+  extension reports with 32, 64 and 128 hidden messages used 64.9%, 77.7% and
+  86.2% less traced peak Python memory, respectively (five paired runs, Python
+  3.12), with matching prompts, excerpts and checkpoints. Visible custom and
+  ordinary tool-result controls retained the same peak memory.
+
 - Release the raw and decoded JSON line buffers before yielding a parsed
   transcript record. Reading a synthetic 18-batch shipment export with
   `read_snapshot()` used 20.5–30.5% less traced peak Python memory on ASCII,
