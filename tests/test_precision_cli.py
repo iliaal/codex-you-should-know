@@ -287,6 +287,43 @@ def test_bare_reply_works_after_ordinary_message(
     assert state.note(identifier)["status"] == "dismissed"
 
 
+@pytest.mark.parametrize("prompt", ["3", "ysk 3"])
+def test_oversized_assistant_question_does_not_consume_bare_reply(
+    state, transcript, finding, monkeypatch, capsys, prompt
+):
+    identifier = state.save("s", finding, 100, notify=True)
+    append(transcript, "message", role="assistant", content="Done.")
+    append(
+        transcript,
+        "message",
+        role="assistant",
+        phase="final_answer",
+        content=[{"type": "output_text", "text": "x" * 1_048_576 + "Which option?"}],
+    )
+    # Real Stop and reply hooks, not a simulated assistant_waiting result.
+    (state.directory / "config.toml").write_text("final_check = false\n")
+    event = {
+        "session_id": "s",
+        "hook_event_name": "Stop",
+        "turn_id": "done",
+        "transcript_path": str(transcript),
+    }
+    message = hook(monkeypatch, capsys, event)["systemMessage"]
+    event.update(hook_event_name="UserPromptSubmit", turn_id="next", prompt=prompt)
+    result = hook(monkeypatch, capsys, event)
+    if prompt == "3":
+        assert result == {}
+        assert state.note(identifier)["status"] == "new"
+        diagnostics = state.diagnostics()["recent_transcript_errors"]
+        assert diagnostics[0]["phase"] == "reply"
+        assert diagnostics[0]["diagnostics"]["transcript_errors"][0]["line_number"] == 4
+    else:
+        assert result["continue"] is False
+        assert state.note(identifier)["status"] == "dismissed"
+    assert "[ysk 3]" in message
+    assert "Reply now with a number" not in message
+
+
 def test_blank_lines_do_not_stall_choice_detection(transcript):
     append(transcript, "message", role="assistant", content="Done." + "\n" * 20_000 + "Bye.")
     started = time.perf_counter()

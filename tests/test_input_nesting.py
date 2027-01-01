@@ -137,10 +137,30 @@ def test_oversized_nested_record_is_omitted_before_decoding(tmp_path, kind, read
     expected = read(path, reader, offset)
     with path.open("a", encoding="utf-8") as stream:
         stream.write(metadata(kind) + " " * transcript._MAX_LINE_BYTES + "\n")
-    result = read(path, reader, offset)
     if reader == "latest":
-        assert result == expected
+        # Skipping the record must not attempt JSON decoding, but its role is
+        # unknown, so the prior assistant result is no longer trustworthy.
+        with pytest.raises(transcript.TranscriptUnavailable, match="oversized record") as caught:
+            read(path, reader, offset)
+        assert caught.value.__cause__ is None
+        assert caught.value.diagnostics["byte_offset"] == offset
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": "New reply.",
+                        },
+                    }
+                )
+                + "\n"
+            )
+        assert read(path, reader, offset) == "New reply."
     else:
+        result = read(path, reader, offset)
         assert (
             result
             == (expected + "\n\n" if expected else "") + "[Oversized transcript record omitted]"
