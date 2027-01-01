@@ -1342,3 +1342,89 @@ def test_omp_ignored_content_payload_does_not_accumulate(tmp_path: Path) -> None
     assert checkpoint["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert offset == path.stat().st_size
     assert peak < 3 * 1024 * 1024
+
+
+_MISSING_CUSTOM_FIELD = object()
+
+
+@pytest.mark.parametrize("role", ["custom", "custom_message"])
+@pytest.mark.parametrize("display", [True, False, None, 1, "true", [True], _MISSING_CUSTOM_FIELD])
+@pytest.mark.parametrize("excluded", [True, False, None, 1, "true", [True], _MISSING_CUSTOM_FIELD])
+@pytest.mark.parametrize(
+    "content", ["Visible note.", None, [{"type": "text", "text": None}], _MISSING_CUSTOM_FIELD]
+)
+def test_custom_content_visibility_contract(tmp_path, role, display, excluded, content):
+    entry = _content_entry(role, "entry", "root", content)
+    message = entry if role == "custom_message" else entry["message"]
+    for field, value in (
+        ("display", display),
+        ("excludeFromContext", excluded),
+        ("content", content),
+    ):
+        if value is _MISSING_CUSTOM_FIELD:
+            message.pop(field, None)
+        else:
+            message[field] = value
+    root = user_entry("root", None, "Inspect shipments.")
+    leaf = assistant_entry("leaf", "entry", "Checked.")
+    path = write_omp_session(tmp_path / "custom.jsonl", [root, entry, leaf])
+    visible = display is True and excluded is not True
+    if visible and not isinstance(content, str):
+        with pytest.raises(TranscriptFormatError):
+            read_snapshot(path, reader="omp")
+        with pytest.raises(TranscriptFormatError):
+            last_assistant_message(path, reader="omp")
+    else:
+        checkpoint = {}
+        unknown = {}
+        text, offset = read_snapshot(
+            path, reader="omp", checkpoint=checkpoint, unknown_types=unknown
+        )
+        assert ("Visible note." in text) is visible
+        assert "Inspect shipments." in text and "Checked." in text
+        assert last_assistant_message(path, reader="omp") == "Checked."
+        assert checkpoint["leaf_id"] == "leaf"
+        assert checkpoint["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert offset == path.stat().st_size
+        assert unknown == {}
+
+
+@pytest.mark.parametrize("role", ["custom", "custom_message"])
+@pytest.mark.parametrize("excluded", [True, False])
+def test_hidden_custom_content_does_not_accumulate(tmp_path, role, excluded):
+    entries = [user_entry("root", None, "Inspect inventory.")]
+    parent = "root"
+    for index in range(64):
+        entry_id = f"hidden-{index}"
+        output = "\n".join(
+            f"{n:04d} inventory item {index:03d}: quantity={n % 100:02d} status=matched"
+            for n in range(2400)
+        )
+        content = output if index % 2 else [{"type": "text", "text": output}]
+        entry = _content_entry(role, entry_id, parent, content)
+        message = entry if role == "custom_message" else entry["message"]
+        message.update(display=excluded, excludeFromContext=excluded)
+        entries.append(entry)
+        parent = entry_id
+    leaf = assistant_entry("leaf", parent, "Checked.")
+    path = write_omp_session(tmp_path / "hidden.jsonl", entries)
+    del entries, entry, message, output, content
+    checkpoint = {}
+    tracemalloc.start()
+    try:
+        text, offset = read_snapshot(path, reader="omp", checkpoint=checkpoint)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert "Inspect inventory." in text and "inventory item" not in text
+    assert checkpoint["leaf_id"] == parent
+    assert checkpoint["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert peak < 3 * 1024 * 1024
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(leaf) + "\n")
+    delta, end = read_since_snapshot(
+        path, offset, reader="omp", expected_checkpoint=checkpoint, adopt_advanced_leaf=True
+    )
+    assert "Checked." in delta and "inventory item" not in delta
+    assert end == path.stat().st_size
+    assert last_assistant_message(path, reader="omp") == "Checked."
