@@ -16,6 +16,11 @@
 - Pass `CODEX_CA_CERTIFICATE` to the Codex reviewer. Behind a TLS-inspecting
   proxy whose certificate was set only there, reviews failed with a
   connection error, although Codex itself could connect.
+- Keep a finding awaiting confirmation when the reviewer's provider answers
+  with a server error, for example HTTP 500 or 529 in `omp` and 520 in Codex.
+  These counted as an unknown failure, which withdrew the finding.
+- Pause automatic checks in `omp` after a provider error that names a rate
+  limit only by its status, such as `429 status code (no body)`.
 
 ### Performance
 

@@ -8,8 +8,8 @@ from you_should_know.assessment import Finding
 from you_should_know.config import Config
 from you_should_know.state import State
 
-# Printed by `codex exec --json` 0.180.0 when a mock server returned each error; the 504 line
-# is cut before its URL.
+# Printed by `codex exec --json` 0.180.0 when a mock server returned each error; the lines
+# with a status are cut before their URL.
 MESSAGES = [
     (
         "Codex ran out of room in the model's context window. "
@@ -24,6 +24,8 @@ MESSAGES = [
     ("Policy-restricted capacity is unavailable. Please try again later.", "connection"),
     ("Flex capacity unavailable.", "connection"),
     ("unexpected status 504 Gateway Timeout: Unknown error", "connection"),
+    ("unexpected status 520 <unknown status code>: Unknown error", "connection"),
+    ("unexpected status 408 Request Timeout: Unknown error", "connection"),
     ("Your workspace is out of credits. Add credits to continue.", "rate_limit"),
     (
         "You hit your spend cap set in your workspace. Increase your spend cap to continue.",

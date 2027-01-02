@@ -362,6 +362,8 @@ def test_host_review_wrong_shape_json_still_raises_assessment_error(
         ),
         ("error", "HTTP 401 unauthorized", 0, "error", "authentication", False, False, True),
         ("error", "stream disconnected", 0, "error", "connection", True, False, True),
+        ("error", "529 status code (no body)", 0, "error", "connection", True, False, True),
+        ("error", "429 status code (no body)", 0, "error", "rate_limit", True, False, True),
         ("error", "mystery provider glitch", 0, "error", "unknown", False, False, True),
     ],
 )

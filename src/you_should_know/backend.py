@@ -175,16 +175,26 @@ def _failure(error: object, *, complete: bool = True) -> BackendError:
                 "capacity is unavailable",
                 "flex capacity unavailable",
                 "high demand",
+                "overloaded",
+                "internal server error",
             ),
             "Codex connection failed or its service is busy; check the network and service",
         ),
     )
+    known = any(needle in message for _, needles, _ in categories for needle in needles)
+    if not status and not known:
+        # Providers reached through omp put the status first ("529 ...") or after "error".
+        status = re.search(
+            r"(?:^|(?:http|status(?: code)?|error)\s*[:=(]?\s*)([45]\d\d)\b", message
+        )
+    code = status.group(1) if status else ""
     for category, needles, diagnostic in categories:
         expected_status = {"authentication": "401", "rate_limit": "429"}.get(category)
         if (
-            status.group(1) == expected_status
-            if status
+            code == expected_status
+            if code in {"401", "429"}
             else any(needle in message for needle in needles)
+            or (category == "connection" and (code == "408" or code.startswith("5")))
         ):
             details: dict[str, Any] = {"category": category}
             if category == "rate_limit":
