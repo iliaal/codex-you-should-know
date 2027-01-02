@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- Preserve Codex and `omp` review outcomes even when a provider reports a
+  token counter that SQLite cannot represent. Drop only invalid counters,
+  identify them in check diagnostics, and keep valid usage and the review
+  budget. Status sums representable counters exactly even when a history or
+  model's total exceeds SQLite's signed 64-bit range.
+
 - Require explicit `ysk N` note replies when a complete oversized Codex
   transcript record obscures the latest assistant message. Bare digits are
   passed through rather than accidentally consuming an answer to a question.

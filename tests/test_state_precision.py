@@ -650,3 +650,89 @@ def test_config_accepts_additional_review_focus(tmp_path):
     assert load_config(tmp_path).review_instructions == (
         "Check recurring costs.\nExplain the effect in plain language.\n"
     )
+
+
+@pytest.mark.parametrize("field", ["input_tokens", "cached_input_tokens", "output_tokens"])
+def test_unrepresentable_usage_does_not_lose_check(tmp_path, field):
+    state = State(tmp_path)
+    usage = {"input_tokens": 7, "cached_input_tokens": 3, "output_tokens": 5}
+    usage[field] = 2**63
+    state.record_check("s", "Stop", "clear", 100, 1, usage, model="p/m", model_source="host")
+    result = state.diagnostics()
+    row = result["recent_checks"][0]
+    assert row[field] == 0
+    assert row["diagnostics"]["invalid_usage_fields"] == [field]
+    assert row["model_called"]
+    assert row["usage_reported"] == (field == "cached_input_tokens")
+    for key in usage.keys() - {field}:
+        assert row[key] == usage[key]
+    assert usage[field] == 2**63
+    state.close()
+
+
+def test_token_totals_above_sqlite_integer_range_remain_exact(tmp_path):
+    state = State(tmp_path)
+    max_int = 2**63 - 1
+    for i, count in enumerate([max_int, max_int, 7]):
+        state.record_check(
+            "s",
+            "Stop",
+            "clear",
+            100 + i,
+            1,
+            {"input_tokens": count, "cached_input_tokens": count, "output_tokens": count},
+            model="p/m",
+            model_source="host",
+        )
+    own = tmp_path / "own"
+    other = tmp_path / "other"
+    own.mkdir()
+    other.mkdir()
+    state.observe("s", False, str(own))
+    state.observe("small", False, str(other))
+    state.record_check(
+        "small",
+        "Stop",
+        "clear",
+        104,
+        1,
+        {"input_tokens": 1, "cached_input_tokens": 2, "output_tokens": 3},
+        model="p/small",
+        model_source="hook",
+    )
+    result = state.diagnostics()
+    scoped = state.diagnostics(cwd=str(own))
+    small = state.diagnostics(cwd=str(other))
+    for field, count in zip(
+        ("input_tokens", "cached_input_tokens", "output_tokens"), (1, 2, 3), strict=True
+    ):
+        assert result[field] == 2 * max_int + 7 + count
+        assert result["model_usage"][0][field] == 2 * max_int + 7
+        assert result["model_usage"][1][field] == count
+        assert scoped[field] == scoped["model_usage"][0][field] == 2 * max_int + 7
+        assert small[field] == small["model_usage"][0][field] == count
+    assert result["model_calls"] == 4
+    assert scoped["model_calls"] == 3
+    assert result["usage_unknown_calls"] == 0
+    state.close()
+
+
+@pytest.mark.parametrize("value", [-1, True, 0.5, "1", None, [], {"count": 2**63}, [2**63]])
+def test_invalid_usage_values_are_not_recorded_as_counters(tmp_path, value):
+    state = State(tmp_path)
+    diagnostics = {"prior": "kept"}
+    recorded = state.record_check(
+        "s",
+        "Stop",
+        "clear",
+        100,
+        1,
+        {"input_tokens": value, "output_tokens": 0},
+        diagnostics=diagnostics,
+    )
+    assert recorded == {"output_tokens": 0}
+    row = state.diagnostics()["recent_checks"][0]
+    assert row["diagnostics"] == {"prior": "kept", "invalid_usage_fields": ["input_tokens"]}
+    assert row["model_called"] and not row["usage_reported"]
+    assert diagnostics == {"prior": "kept"}
+    state.close()

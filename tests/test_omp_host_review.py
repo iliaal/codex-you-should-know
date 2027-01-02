@@ -725,3 +725,58 @@ def test_host_failure_preserves_reported_usage_and_budget(
         assert code == 0, err
         assert json.loads(out)["reason"] == "budget exhausted"
         assert reqs == []
+
+
+@pytest.mark.parametrize("field", ["input_tokens", "cached_input_tokens", "output_tokens"])
+def test_oversized_provider_usage_keeps_confirmed_finding(tmp_path, monkeypatch, capsys, field):
+    data_dir = tmp_path / "data"
+    transcript = settings_session(tmp_path / "huge-usage.jsonl")
+    quote = settings_finding().evidence[0]
+    usage = {"input_tokens": 7, "cached_input_tokens": 3, "output_tokens": 5}
+    # A finite JavaScript Number such as 1e20 serializes to this JSON integer.
+    usage[field] = 100_000_000_000_000_000_000
+
+    def respond(req):
+        response = finding_dict(quote) if req["kind"] == "finding" else confirmation_dict(quote)
+        return host_ok_reply(req, response, usage=usage)
+
+    code, out, err, requests = run_host_event(
+        monkeypatch, capsys, data_dir, stop_event("huge-usage", transcript, tmp_path), respond
+    )
+    assert code == 0, err
+    assert json.loads(out)["status"] == "finding"
+    assert len(requests) == 2
+    with closing(State(data_dir)) as state:
+        assert len(state.notes()) == 1
+        result = state.diagnostics()
+        assert result["model_calls"] == 2
+        assert result["usage_unknown_calls"] == (0 if field == "cached_input_tokens" else 2)
+        assert result[field] == 0
+        assert all(
+            row["diagnostics"]["invalid_usage_fields"] == [field] for row in result["recent_checks"]
+        )
+        for key in usage.keys() - {field}:
+            assert result[key] == 2 * usage[key]
+
+
+def test_oversized_usage_on_transient_provider_error_keeps_candidate(tmp_path, monkeypatch, capsys):
+    data_dir = tmp_path / "data"
+    transcript = settings_session(tmp_path / "overflow-failure.jsonl")
+    seed_pending(monkeypatch, capsys, data_dir, transcript, "overflow-failure", tmp_path)
+    code, out, err, _ = run_host_event(
+        monkeypatch,
+        capsys,
+        data_dir,
+        stop_event("overflow-failure", transcript, tmp_path),
+        lambda req: fail_reply(
+            req, "error", "503 status code", usage={"input_tokens": 2**63, "output_tokens": 5}
+        ),
+    )
+    assert code == 0 and json.loads(out)["status"] == "error", err
+    with closing(State(data_dir)) as state:
+        assert state.pending_candidate("overflow-failure") is not None
+        assert state.session("overflow-failure").attempts == 2
+        row = state.diagnostics()["recent_checks"][0]
+        assert row["diagnostics"]["backend"]["category"] == "connection"
+        assert row["diagnostics"]["invalid_usage_fields"] == ["input_tokens"]
+        assert row["output_tokens"] == 5 and not row["usage_reported"]
