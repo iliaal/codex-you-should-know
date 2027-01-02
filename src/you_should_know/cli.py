@@ -134,7 +134,7 @@ def check(
                 failed=not transcript_available,
                 unknown_types=unknown_types if full_read and transcript_available else None,
             )
-        state.record_check(
+        recorded_usage = state.record_check(
             session_id,
             event,
             status,
@@ -154,7 +154,7 @@ def check(
             "status": status,
             "reason": reason,
             "latency": latency,
-            "usage": usage,
+            "usage": recorded_usage,
             "model": selected_model if model_called else None,
             "model_source": model_source if model_called else None,
             **details,

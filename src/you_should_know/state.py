@@ -22,6 +22,21 @@ class StaleNoteError(ValueError):
 # Increment when the initialization schema or its backfills change.
 _SCHEMA_VERSION = 1
 _TRANSCRIPT_FAILURE_THRESHOLD = 3
+_TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens")
+_MAX_SQLITE_INTEGER = 2**63 - 1
+
+
+class _ExactTokenSum:
+    """SQLite can return text for a total that exceeds its integer range."""
+
+    def __init__(self) -> None:
+        self.total = 0
+
+    def step(self, count: int) -> None:
+        self.total += count
+
+    def finalize(self) -> str:
+        return str(self.total)
 
 
 def _normalized_topic(topic: str) -> str:
@@ -539,9 +554,20 @@ class State:
         diagnostics: dict[str, Any] | None = None,
         candidate_id: int | None = None,
         note_id: str | None = None,
-    ) -> None:
+    ) -> dict[str, int]:
         model_called = model_called or bool(usage)
         usage = usage or {}
+        # Providers can report a nonnegative integer that Python can decode
+        # but SQLite cannot store. Do not lose a completed review over telemetry.
+        invalid = [
+            key
+            for key in _TOKEN_FIELDS
+            if key in usage
+            and not (type(usage[key]) is int and 0 <= usage[key] <= _MAX_SQLITE_INTEGER)
+        ]
+        if invalid:
+            usage = {key: value for key, value in usage.items() if key not in invalid}
+            diagnostics = {**(diagnostics or {}), "invalid_usage_fields": invalid}
         usage_reported = "input_tokens" in usage and "output_tokens" in usage
         with self.connection:
             self.connection.execute(
@@ -570,6 +596,8 @@ class State:
                     note_id,
                 ),
             )
+
+        return usage
 
     def hook_seen(self, session_id: str, event: str, cwd: str = "") -> None:
         now = time.time()
@@ -1181,6 +1209,25 @@ class State:
             with self._cached_report_directories():
                 return self._diagnostics(cwd, limit=limit, include_skipped=include_skipped)
 
+    def _usage_rows(self, query: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+        try:
+            return [dict(row) for row in self.connection.execute(query, params)]
+        except sqlite3.OperationalError as error:
+            if str(error) != "integer overflow":
+                raise
+        # Preserve the fast built-in aggregates for ordinary histories. Only
+        # overflow needs Python's exact integers, returned via decimal text.
+        # SQLite permits TEXT aggregate results; the current stub only permits int.
+        self.connection.create_aggregate("exact_token_sum", 1, _ExactTokenSum)  # ty: ignore[invalid-argument-type]
+        for field in _TOKEN_FIELDS:
+            query = query.replace(f"sum({field})", f"exact_token_sum({field})")
+        rows = [dict(row) for row in self.connection.execute(query, params)]
+        for row in rows:
+            for field in _TOKEN_FIELDS:
+                if isinstance(row[field], str):
+                    row[field] = int(row[field])
+        return rows
+
     def _diagnostics(self, cwd: str | None, *, limit: int, include_skipped: bool) -> dict[str, Any]:
         scope, params = self._cwd_filter(cwd)
 
@@ -1211,21 +1258,19 @@ class State:
                 params,
             )
         ]
-        totals = dict(
-            self.connection.execute(
-                "SELECT count(*) AS total_checks, "
-                "coalesce(sum(outcome = 'error'), 0) AS errors, "
-                "coalesce(sum(latency), 0) AS latency_seconds, "
-                "coalesce(avg(CASE WHEN latency > 0 THEN latency END), 0) AS average_latency, "
-                "coalesce(sum(input_tokens), 0) AS input_tokens, "
-                "coalesce(sum(cached_input_tokens), 0) AS cached_input_tokens, "
-                "coalesce(sum(output_tokens), 0) AS output_tokens, "
-                "coalesce(sum(model_called), 0) AS model_calls, "
-                "coalesce(sum(model_called AND NOT usage_reported), 0) AS usage_unknown_calls "
-                f"FROM checks WHERE {scope}",
-                params,
-            ).fetchone()
-        )
+        totals = self._usage_rows(
+            "SELECT count(*) AS total_checks, "
+            "coalesce(sum(outcome = 'error'), 0) AS errors, "
+            "coalesce(sum(latency), 0) AS latency_seconds, "
+            "coalesce(avg(CASE WHEN latency > 0 THEN latency END), 0) AS average_latency, "
+            "coalesce(sum(input_tokens), 0) AS input_tokens, "
+            "coalesce(sum(cached_input_tokens), 0) AS cached_input_tokens, "
+            "coalesce(sum(output_tokens), 0) AS output_tokens, "
+            "coalesce(sum(model_called), 0) AS model_calls, "
+            "coalesce(sum(model_called AND NOT usage_reported), 0) AS usage_unknown_calls "
+            f"FROM checks WHERE {scope}",
+            params,
+        )[0]
         hooks: dict[str, dict[str, float]] = {}
         for row in self.connection.execute(
             f"SELECT * FROM hook_events WHERE {scope} ORDER BY session_id, event", params
@@ -1303,20 +1348,17 @@ class State:
                 )
             ],
             **totals,
-            "model_usage": [
-                dict(row)
-                for row in self.connection.execute(
-                    "SELECT model, model_source, count(*) AS model_calls, "
-                    "sum(outcome = 'error') AS errors, "
-                    "sum(input_tokens) AS input_tokens, "
-                    "sum(cached_input_tokens) AS cached_input_tokens, "
-                    "sum(output_tokens) AS output_tokens, "
-                    "sum(NOT usage_reported) AS usage_unknown_calls "
-                    f"FROM checks WHERE {scope} AND model_called = 1 GROUP BY model, model_source "
-                    "ORDER BY model_calls DESC, model, model_source",
-                    params,
-                )
-            ],
+            "model_usage": self._usage_rows(
+                "SELECT model, model_source, count(*) AS model_calls, "
+                "sum(outcome = 'error') AS errors, "
+                "sum(input_tokens) AS input_tokens, "
+                "sum(cached_input_tokens) AS cached_input_tokens, "
+                "sum(output_tokens) AS output_tokens, "
+                "sum(NOT usage_reported) AS usage_unknown_calls "
+                f"FROM checks WHERE {scope} AND model_called = 1 GROUP BY model, model_source "
+                "ORDER BY model_calls DESC, model, model_source",
+                params,
+            ),
             "hooks": hooks,
             "warnings": warnings,
             "mutes": [

@@ -220,6 +220,49 @@ class BackendTests(unittest.TestCase):
             result.usage, {"input_tokens": 120, "cached_input_tokens": 80, "output_tokens": 15}
         )
 
+    def test_oversized_usage_from_codex_stream_does_not_lose_review(self):
+        from you_should_know import cli
+        from you_should_know.config import Config
+        from you_should_know.state import State
+
+        transcript = self.root / "rollout.jsonl"
+        transcript.write_text(
+            json.dumps(
+                {
+                    "type": "response_item",
+                    "payload": {"type": "message", "role": "user", "content": "Check inventory."},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        for field in ("input_tokens", "cached_input_tokens", "output_tokens"):
+            for combined in (False, True):
+                with self.subTest(field=field, combined=combined):
+                    usage = {"input_tokens": 7, "cached_input_tokens": 3, "output_tokens": 5}
+                    usage[field] = 2**63 - 1 if combined else 2**63
+                    events = [{"type": "turn.completed", "usage": usage}]
+                    if combined:
+                        events.append({"type": "turn.completed", "usage": {field: 1}})
+                    self.cli(
+                        "out.write_text(json.dumps({'finding': None, 'no_finding': "
+                        "{'category': 'no_concern', 'reason': 'No concern.'}}))\n"
+                        f"for event in {events!r}: print(json.dumps(event))"
+                    )
+                    state = State(self.root / f"{field}-{combined}")
+                    try:
+                        result = cli.check(state, Config(), "s", transcript, "Stop", force=True)
+                        self.assertEqual(result["status"], "clear")
+                        expected = {key: value for key, value in usage.items() if key != field}
+                        self.assertEqual(result["usage"], expected)
+                        row = state.diagnostics()["recent_checks"][0]
+                        self.assertEqual(row["diagnostics"]["invalid_usage_fields"], [field])
+                        self.assertEqual(row[field], 0)
+                        self.assertTrue(row["model_called"])
+                        self.assertEqual(row["usage_reported"], field == "cached_input_tokens")
+                    finally:
+                        state.close()
+
     def test_usage_handles_absent_and_malformed_counters(self) -> None:
         for usage, expected in (
             (None, {}),
