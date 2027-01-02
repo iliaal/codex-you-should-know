@@ -795,3 +795,71 @@ def test_context_keeps_complete_evidence_that_fits_budget(tmp_path, with_request
         context = read_since(path, offset, 1_000)
     assert "manifest.json" in context
     assert context == expected
+
+
+@pytest.mark.parametrize("kind", ["function_call_output", "custom_tool_call_output"])
+def test_waiting_check_skips_only_plain_ascii_tool_outputs(tmp_path, monkeypatch, kind):
+    from you_should_know import cli, transcript
+
+    path = rollout(
+        tmp_path,
+        message("assistant", "Which report should I inspect?"),
+        {"type": kind, "call_id": "call]\r1", "output": "\x1b[32mready\x1b[0m\n" * 200},
+        {"type": kind, "output": ""},
+        {"type": kind, "output": "配送"},
+        {"type": kind, "call_id": "配送", "output": "ready"},
+        {"type": kind, "call_id": None, "output": "ready"},
+        {"type": kind, "output": [{"type": "text", "text": "ready"}]},
+    )
+    original = transcript._visible_item
+    observed = []
+
+    def track(payload, **kwargs):
+        if payload.get("type") == kind:
+            observed.append(payload.get("output"))
+        return original(payload, **kwargs)
+
+    monkeypatch.setattr(transcript, "_visible_item", track)
+    assert cli.assistant_waiting(str(path))
+    assert observed == ["配送", "ready", "ready", [{"type": "text", "text": "ready"}]]
+    # The excerpt reader still renders the sanitized output and labels.
+    assert ("tool result: id=call 1", "ready\n" * 200) in list(
+        source_blocks(read_transcript(path, 100_000))
+    )
+
+
+@pytest.mark.parametrize("kind", ["function_call_output", "custom_tool_call_output"])
+@pytest.mark.parametrize(
+    "fields, error",
+    [
+        ({}, "missing its output field"),
+        ({"output": None}, "expected text or content items"),
+        ({"output": {"text": "ready"}}, "expected text or content items"),
+        ({"output": [None]}, "Unsupported transcript content item"),
+        ({"output": [{"type": "text", "text": None}]}, "missing its text field"),
+        ({"output": [{"type": "text", "text": ["ready"]}]}, "missing its text field"),
+        ({"output": "invalid\ud800"}, "invalid Unicode"),
+        ({"output": "ready", "call_id": "invalid\ud800"}, "invalid Unicode"),
+        ({"output": [{"type": "text", "text": "invalid\ud800"}]}, "invalid Unicode"),
+    ],
+)
+def test_waiting_ascii_shortcut_preserves_malformed_tool_errors(tmp_path, kind, fields, error):
+    from you_should_know import cli
+
+    path = rollout(tmp_path, message("assistant", "Done."), {"type": kind, **fields})
+    with pytest.raises(TranscriptError, match=error) as caught:
+        last_assistant_message(path)
+    assert caught.value.diagnostics["line_number"] == 3
+    assert cli.assistant_waiting(str(path))
+
+
+def test_waiting_ascii_shortcut_does_not_skip_assistant_with_extra_fields(tmp_path):
+    from you_should_know import cli
+
+    path = rollout(
+        tmp_path,
+        message("assistant", "Done."),
+        {**message("assistant", "Which shipment?"), "output": "extra", "call_id": "extra"},
+    )
+    assert last_assistant_message(path) == "Which shipment?"
+    assert cli.assistant_waiting(str(path))

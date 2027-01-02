@@ -19,6 +19,17 @@
 
 ### Performance
 
+- Skip terminal-code stripping for ASCII string tool results with ASCII
+  string call IDs (or missing IDs) while checking whether the latest Codex
+  assistant message is waiting for a reply. Checking synthetic inventory
+  review logs with 48 colorized tool outputs of 32, 64 and 128 KiB used
+  79.7%, 81.6% and 76.1% less CPU (median paired reductions, seven runs,
+  Python 3.12).
+  For 48 plain ASCII outputs of 64 and 128 KiB, the paired reductions were
+  19.7% and 20.0% with noisier timings; short and non-ASCII/list controls
+  showed no consistent difference. The full review reader, reply decision
+  and malformed-record errors are unchanged.
+
 - Drop custom-message content from the in-memory `omp` branch index when it
   would never produce a visible transcript frame (display is not true or
   excludeFromContext is true). Preparing review prompts for synthetic inventory

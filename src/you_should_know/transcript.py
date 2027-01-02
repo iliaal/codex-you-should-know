@@ -1370,6 +1370,18 @@ def last_assistant_message(path: Path, *, reader: str = "codex", leaf_id: str | 
             recognized = True
             if kind != "response_item":
                 continue
+            # Tool output cannot change the latest assistant message. A string
+            # containing only ASCII is valid even if it contains terminal codes;
+            # with an ASCII call ID it cannot fail visible-frame validation.
+            # Keep the ordinary reader for malformed or non-ASCII values.
+            if payload.get("type") in ("function_call_output", "custom_tool_call_output"):
+                if (
+                    isinstance(payload.get("output"), str)
+                    and payload["output"].isascii()
+                    and isinstance(payload.get("call_id", "unknown"), str)
+                    and payload.get("call_id", "unknown").isascii()
+                ):
+                    continue
             visible = _visible_item(payload, body_only=True)
             if visible and payload.get("type") == "message" and payload.get("role") == "assistant":
                 latest = visible[0]
